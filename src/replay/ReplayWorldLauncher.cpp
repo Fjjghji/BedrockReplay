@@ -282,30 +282,31 @@ bool ReplayWorldLauncher::launch() {
     ReplayRuntime::rearmCrashLogger();
     bedrockreplay::compat::VersionProfile::get().appendDiagnosticLine(
         "[Trace] Launch: slot=" + std::to_string(resolvedSlot) + " score=" + std::to_string(resolvedScore));
-    {
-        // Dump candidate MinecraftGame vtable slots around 243..251 (first 32 bytes each) for exact verification
-        void** vt = *reinterpret_cast<void***>(game);
-        const auto libBase = bedrocktools::core::rtti::libraryBase();
-        for (int s = 243; s <= 251; ++s) {
-            if (!vt || !bedrocktools::core::rtti::isExecutableAddress(vt[s])) continue;
-            const auto fnAddr = reinterpret_cast<std::uintptr_t>(vt[s]);
-            const auto rva = (libBase && fnAddr >= libBase) ? (fnAddr - libBase) : fnAddr;
-            char line[256];
-            const auto* bytes = reinterpret_cast<const unsigned char*>(fnAddr);
-            std::snprintf(
-                line, sizeof(line),
-                "[MGvt] s=%d rva=0x%llx b=%02X%02X%02X%02X %02X%02X%02X%02X %02X%02X%02X%02X %02X%02X%02X%02X %02X%02X%02X%02X %02X%02X%02X%02X",
-                s, static_cast<unsigned long long>(rva),
-                bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7],
-                bytes[8], bytes[9], bytes[10], bytes[11], bytes[12], bytes[13], bytes[14], bytes[15],
-                bytes[16], bytes[17], bytes[18], bytes[19], bytes[20], bytes[21], bytes[22], bytes[23]);
-            bedrockreplay::compat::VersionProfile::get().appendDiagnosticLine(line);
-        }
-    }
     using CanStartFn = bool(*)(void*);
     if (!reinterpret_cast<CanStartFn>(canStartAddress)(game)) {
         mStatus = "Minecraft ещё не готов к запуску мира повтора";
         return false;
+    }
+
+    // Auto-detect ARM64 parameter ABI of startLocalServerAsync from its live prologue:
+    // - 1.26.62/1.26.66: (game, levelId, levelName, contentIdentity, settings, launchContext [X5], startIntent [W6])
+    // - 1.26.70+:        (game, levelId, levelName, contentIdentity, settings, flags/intent [W5], launchContext [X6], [W7])
+    bool x6IsPointer = false;
+    {
+        for (std::size_t i = 0; i < 32; ++i) {
+            std::uint32_t insn{};
+            std::memcpy(&insn, reinterpret_cast<const void*>(startAddress + i * 4), sizeof(insn));
+            if ((insn & 0xFFFFFFE0u) == 0xAA0603E0u) {
+                x6IsPointer = true;
+                break;
+            }
+            if ((insn & 0xFFFFFFE0u) == 0x2A0603E0u) {
+                x6IsPointer = false;
+                break;
+            }
+        }
+        bedrockreplay::compat::VersionProfile::get().appendDiagnosticLine(
+            "[Trace] Launch: x6IsPointer=" + std::to_string(x6IsPointer));
     }
 
     mLevelId = makeLevelId();
@@ -315,16 +316,34 @@ bool ReplayWorldLauncher::launch() {
     const std::string levelName = "Повтор";
     ContentIdentityStorage contentIdentity;
     alignas(16) std::array<void*, 8> launchContext{};
-    using StartFn = AsyncVoidStorage(*)(void*, const std::string&, const std::string&, const ContentIdentityStorage&, const void*, void**, int);
-    [[maybe_unused]] auto result = reinterpret_cast<StartFn>(startAddress)(
-        game,
-        mLevelId,
-        levelName,
-        contentIdentity,
-        settings,
-        launchContext.data(),
-        0
-    );
+    if (x6IsPointer) {
+        using StartFnV2 = AsyncVoidStorage(*)(
+            void*, const std::string&, const std::string&, const ContentIdentityStorage&,
+            const void*, int, void**, int);
+        [[maybe_unused]] auto result = reinterpret_cast<StartFnV2>(startAddress)(
+            game,
+            mLevelId,
+            levelName,
+            contentIdentity,
+            settings,
+            0,
+            launchContext.data(),
+            0
+        );
+    } else {
+        using StartFn = AsyncVoidStorage(*)(
+            void*, const std::string&, const std::string&, const ContentIdentityStorage&,
+            const void*, void**, int);
+        [[maybe_unused]] auto result = reinterpret_cast<StartFn>(startAddress)(
+            game,
+            mLevelId,
+            levelName,
+            contentIdentity,
+            settings,
+            launchContext.data(),
+            0
+        );
+    }
     bedrockreplay::compat::VersionProfile::get().appendDiagnosticLine("[Trace] Launch: StartFn OK");
     mStatus = "Запуск мира повтора";
     return true;
