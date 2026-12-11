@@ -350,8 +350,8 @@ bool resolveSelectedUnlocked(const std::vector<std::size_t>& ids, bool reportDia
     }
 
     // 4a. MinecraftGameStartLocalServerAsync:
-    //     First try direct BL xref to already-resolved MinecraftGameCanStartLocalServer (zero-RTTI!),
-    //     then fall back to 13MinecraftGame vtable scan.
+    //     Scan full executable segment for direct BL xref to already-resolved MinecraftGameCanStartLocalServer
+    //     (scored by X8/TBZ/CBZ + proximity), then fall back to adjacent vtable slot & 13MinecraftGame vtable scan.
     constexpr auto kStartLocalId = static_cast<std::size_t>(SignatureId::MinecraftGameStartLocalServerAsync);
     if (gAddresses[kStartLocalId].load(std::memory_order_relaxed) == 0) {
         const auto canStartAddr = gAddresses[static_cast<std::size_t>(SignatureId::MinecraftGameCanStartLocalServer)].load(std::memory_order_relaxed);
@@ -360,31 +360,37 @@ bool resolveSelectedUnlocked(const std::vector<std::size_t>& ids, bool reportDia
                 const auto sb = reinterpret_cast<std::uintptr_t>(seg.start);
                 const auto se = sb + seg.size;
                 if (canStartAddr < sb || canStartAddr >= se) continue;
-                constexpr std::uintptr_t kWindow = 0x40000;
-                const auto scanStart = (canStartAddr > sb + kWindow) ? ((canStartAddr - kWindow) & ~std::uintptr_t{3}) : sb;
-                const auto scanEnd = (se - canStartAddr > kWindow) ? ((canStartAddr + kWindow) & ~std::uintptr_t{3}) : se;
                 std::uintptr_t bestFn = 0;
+                int bestScore = -1;
                 std::uintptr_t bestDist = std::numeric_limits<std::uintptr_t>::max();
-                for (std::uintptr_t pc = scanStart; pc + 8 <= scanEnd; pc += 4) {
+                for (std::uintptr_t pc = sb; pc + 8 <= se; pc += 4) {
                     const auto insn = readInsn(pc);
                     if ((insn & 0xFC000000u) != 0x94000000u) continue; // BL
                     const auto signedImm26 = static_cast<std::int32_t>(insn << 6) >> 6;
                     const auto target = static_cast<std::uintptr_t>(
                         static_cast<std::int64_t>(pc) + static_cast<std::int64_t>(signedImm26) * 4);
                     if (target != canStartAddr) continue;
-                    // Walk backwards up to 48 instructions to find function prologue with X8 return-value move
+                    // Check if next instruction tests W0 (TBZ/TBNZ/CBZ/CBNZ W0)
+                    const auto next = readInsn(pc + 4);
+                    const bool testsW0 = ((next & 0xFF00001Fu) == 0x36000000u) || ((next & 0xFF00001Fu) == 0x37000000u)
+                        || ((next & 0xFF00001Fu) == 0x34000000u) || ((next & 0xFF00001Fu) == 0x35000000u);
+                    // Walk backwards up to 96 instructions to find function prologue
                     bool hasX8 = false;
-                    for (std::size_t back = 1; back <= 48 && pc >= sb + back * 4; ++back) {
+                    bool hasTpidr = false;
+                    for (std::size_t back = 1; back <= 96 && pc >= sb + back * 4; ++back) {
                         const auto p = pc - back * 4;
                         const auto prev = readInsn(p);
                         if ((prev & 0xFFFFFFE0u) == 0xAA0803E0u) hasX8 = true;
+                        if ((prev & 0xFFFFFFE0u) == 0xD53BD040u) hasTpidr = true;
                         const bool isStpPre = (prev & 0xFFC07FFFu) == 0xA9807BFDu;
                         const bool isSubSp = (prev & 0xFF8003FFu) == 0xD10003FFu
                             && p + 4 < se
                             && (readInsn(p + 4) & 0xFFC07FFFu) == 0xA9007BFDu;
-                        if ((isStpPre || isSubSp) && hasX8) {
+                        if (isStpPre || isSubSp) {
+                            const int score = (hasX8 ? 4 : 0) + (testsW0 ? 2 : 0) + (hasTpidr ? 1 : 0);
                             const auto dist = (p > canStartAddr) ? (p - canStartAddr) : (canStartAddr - p);
-                            if (dist < bestDist) {
+                            if (score > bestScore || (score == bestScore && dist < bestDist)) {
+                                bestScore = score;
                                 bestDist = dist;
                                 bestFn = p;
                             }
