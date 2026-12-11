@@ -725,7 +725,10 @@ bool prepare(const std::vector<SerializedPacket>& packets, std::string& error) {
         return nullptr;
     };
     try {
-        if (!handles[3]) throw std::runtime_error("Custom content hooks are unavailable");
+        if (!handles[3]) {
+            prepared = false;
+            return true;
+        }
         auto* client = ReplayWorldLauncher::get().clientInstance();
         if (!client || client->localPlayer()) throw std::runtime_error("Leave the current world before opening a replay");
         flushRelease();
@@ -806,12 +809,13 @@ bool serializeReplayPacket(const Packet& packet, std::string& output) {
             offset && field<std::uint32_t>(packet.payload(), *offset + layout::ItemDescriptorBlockRuntimeId) == 0) {
             return native::serialize(packet, output);
         }
+        if (!indexedPaletteTable || !hashedPaletteTable) return native::serialize(packet, output);
         auto* client = ReplayWorldLauncher::get().clientInstance();
         auto* player = client ? client->localPlayer() : nullptr;
         auto* level = player ? player->level() : nullptr;
         if (!level) return false;
         auto* palette = requireMethod<void*(*)(void*)>(level, layout::LevelPaletteSlot)(level);
-        if (!palette || !indexedPaletteTable || !hashedPaletteTable) return false;
+        if (!palette) return false;
         auto** table = *reinterpret_cast<void***>(palette);
         if (table == hashedPaletteTable) return native::serialize(packet, output);
         if (table != indexedPaletteTable) return false;
@@ -842,12 +846,13 @@ bool prepareReplayPacket(Packet& packet) {
         if (!hasBlockRuntimeIds(id)) return true;
         if (const auto offset = itemDescriptorOffset(id);
             offset && field<std::uint32_t>(packet.payload(), *offset + layout::ItemDescriptorBlockRuntimeId) == 0) return true;
+        if (!indexedPaletteTable || !hashedPaletteTable) return true;
         auto* client = ReplayWorldLauncher::get().clientInstance();
         auto* player = client ? client->localPlayer() : nullptr;
         auto* level = player ? player->level() : nullptr;
         if (!level) return false;
         auto* palette = requireMethod<void*(*)(void*)>(level, layout::LevelPaletteSlot)(level);
-        if (!palette || !indexedPaletteTable || !hashedPaletteTable) return false;
+        if (!palette) return false;
         auto** table = *reinterpret_cast<void***>(palette);
         if (table == hashedPaletteTable) return true;
         if (table != indexedPaletteTable) return false;
