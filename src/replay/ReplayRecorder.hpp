@@ -119,6 +119,8 @@ private:
     std::optional<bedrocktools::sdk::ChunkPos> mChunkCaptureCenter;
     std::size_t mChunkCaptureCursor{};
     std::unordered_map<std::int32_t, bool> mChunkRequestModes;
+    std::vector<SerializedPacket> mCachedFullChunkPackets;
+    std::vector<SerializedPacket> mCachedSubChunkPackets;
     std::atomic<bedrocktools::sdk::Player*> mCurrentPlayer{nullptr};
     std::atomic<bedrocktools::sdk::BlockSource*> mCurrentBlockSource{nullptr};
 };

@@ -290,6 +290,12 @@ bool ReplayRecorder::captureFreshLevelChunksLocked(
     std::vector<SerializedPacket>& packets
 ) {
     packets.clear();
+    if (!bedrocktools::memory::resolve(bedrocktools::memory::SignatureId::LevelChunkSerializeBiomes)) {
+        packets.reserve(mCachedFullChunkPackets.size() + mCachedSubChunkPackets.size());
+        packets.insert(packets.end(), mCachedFullChunkPackets.begin(), mCachedFullChunkPackets.end());
+        packets.insert(packets.end(), mCachedSubChunkPackets.begin(), mCachedSubChunkPackets.end());
+        return true;
+    }
     auto* dimension = player.dimension();
     auto* region = dimension ? dimension->blockSource() : nullptr;
     auto* source = region ? region->chunkSource() : nullptr;
@@ -322,6 +328,9 @@ bool ReplayRecorder::captureNewLevelChunksLocked(
     std::vector<SerializedPacket>& packets
 ) {
     packets.clear();
+    if (!bedrocktools::memory::resolve(bedrocktools::memory::SignatureId::LevelChunkSerializeBiomes)) {
+        return true;
+    }
     auto* dimension = player.dimension();
     auto* region = dimension ? dimension->blockSource() : nullptr;
     auto* source = region ? region->chunkSource() : nullptr;
@@ -644,13 +653,38 @@ bool ReplayRecorder::observeClientPacket(const bedrocktools::sdk::Packet& packet
         const bool requestMode = bedrocktools::sdk::field<bool>(
             &packet, bedrocktools::sdk::offsets::LevelChunkPacket::mClientNeedsToRequestSubchunks
         );
+        const bool usePacketChunks = !bedrocktools::memory::resolve(bedrocktools::memory::SignatureId::LevelChunkSerializeBiomes);
+        std::string payload;
+        const bool serializedOk = usePacketChunks && content::serializeReplayPacket(packet, payload);
         std::scoped_lock lock(mMutex);
         if (mChunkRequestModes.contains(dimensionId) || mChunkRequestModes.size() < 64) {
             mChunkRequestModes.insert_or_assign(dimensionId, requestMode);
         }
+        if (serializedOk) {
+            SerializedPacket serialized{rawId, std::move(payload)};
+            if (mCachedFullChunkPackets.size() >= 384) mCachedFullChunkPackets.erase(mCachedFullChunkPackets.begin());
+            mCachedFullChunkPackets.push_back(serialized);
+            const auto captureState = mState.load(std::memory_order_relaxed);
+            if (captureState == State::Recording) mPendingPackets.push_back(std::move(serialized));
+            else if (captureState == State::Paused) mPausedPackets.push_back(std::move(serialized));
+        }
         return false;
     }
-    if (id == MinecraftPacketIds::SubChunkPacket) return false;
+    if (id == MinecraftPacketIds::SubChunkPacket) {
+        if (!bedrocktools::memory::resolve(bedrocktools::memory::SignatureId::LevelChunkSerializeBiomes)) {
+            std::string payload;
+            if (content::serializeReplayPacket(packet, payload)) {
+                SerializedPacket serialized{rawId, std::move(payload)};
+                std::scoped_lock lock(mMutex);
+                if (mCachedSubChunkPackets.size() >= 512) mCachedSubChunkPackets.erase(mCachedSubChunkPackets.begin());
+                mCachedSubChunkPackets.push_back(serialized);
+                const auto captureState = mState.load(std::memory_order_relaxed);
+                if (captureState == State::Recording) mPendingPackets.push_back(std::move(serialized));
+                else if (captureState == State::Paused) mPausedPackets.push_back(std::move(serialized));
+            }
+        }
+        return false;
+    }
     if (id == MinecraftPacketIds::AddActor || id == MinecraftPacketIds::AddItemActor) return false;
     const auto semantics = describePacketLifecycle(id);
     if (semantics.lifecycle == PacketLifecycle::Ignore) return false;
@@ -1024,6 +1058,7 @@ bool ReplayRecorder::beginRecordingLocked(bedrocktools::sdk::Player& player) {
     mLastLightningTarget = context.lightningTarget;
     mTicks = 0;
     ReplayVoice::get().beginRecording(mFinalPath);
+    bedrockreplay::compat::VersionProfile::get().appendDiagnosticLine("[Trace] Rec 5: started OK");
     setStatusLocked("Идёт запись (мир + 3D-голос)");
     return true;
 }
@@ -1079,8 +1114,10 @@ void ReplayRecorder::tick(bedrocktools::sdk::Player* player) {
     mCurrentPlayer.store(player, std::memory_order_release);
     const auto initialState = mState.load(std::memory_order_acquire);
     if (initialState == State::Starting || initialState == State::Recording || initialState == State::Paused) {
-        auto* dimension = player->dimension();
-        mCurrentBlockSource.store(dimension ? dimension->blockSource() : nullptr, std::memory_order_release);
+        if (bedrocktools::memory::resolve(bedrocktools::memory::SignatureId::LevelChunkSerializeBiomes)) {
+            auto* dimension = player->dimension();
+            mCurrentBlockSource.store(dimension ? dimension->blockSource() : nullptr, std::memory_order_release);
+        }
         if (auto armor = native::createArmorEquipmentPacket(*player)) observeClientPacket(*armor, false);
     }
     if (mState.load(std::memory_order_acquire) == State::Starting) {
@@ -1384,6 +1421,8 @@ void ReplayRecorder::resetWorldCache() {
     mChunkCaptureCenter.reset();
     mChunkCaptureCursor = 0;
     mChunkRequestModes.clear();
+    mCachedFullChunkPackets.clear();
+    mCachedSubChunkPackets.clear();
     if (mState.load(std::memory_order_relaxed) == State::Idle) {
         mSourceLocalUniqueId.reset();
         mSourceLocalRuntimeId.reset();
