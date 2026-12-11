@@ -16,10 +16,28 @@ public:
         return reinterpret_cast<void*>(reinterpret_cast<std::uintptr_t>(this) + offsets::Actor::mEntityContext);
     }
 
-    void* stateVectorComponent() const { return field<void*>(this, offsets::Actor::mStateVectorComponent); }
-    void* rotationComponent() const { return field<void*>(this, offsets::Actor::mActorRotationComponent); }
-    Level* level() const { return field<Level*>(this, offsets::Actor::mLevel); }
-    Dimension* dimension() const { return field<Dimension*>(this, offsets::Actor::mDimension); }
+    static bool isPlausiblePointer(const void* ptr) {
+        const auto raw = reinterpret_cast<std::uintptr_t>(ptr);
+        const auto untagged = raw & 0x00FFFFFFFFFFFFFFULL;
+        return untagged >= 0x10000000ULL && untagged < 0x0001000000000000ULL && (untagged & 7ULL) == 0;
+    }
+
+    void* stateVectorComponent() const {
+        auto* p = field<void*>(this, offsets::Actor::mStateVectorComponent);
+        return isPlausiblePointer(p) ? p : nullptr;
+    }
+    void* rotationComponent() const {
+        auto* p = field<void*>(this, offsets::Actor::mActorRotationComponent);
+        return isPlausiblePointer(p) ? p : nullptr;
+    }
+    Level* level() const {
+        auto* p = field<Level*>(this, offsets::Actor::mLevel);
+        return isPlausiblePointer(p) ? p : nullptr;
+    }
+    Dimension* dimension() const {
+        auto* p = field<Dimension*>(this, offsets::Actor::mDimension);
+        return isPlausiblePointer(p) ? p : nullptr;
+    }
     int hurtTime() const { return field<int>(this, offsets::Actor::mHurtTime); }
     std::uint32_t categories() const { return field<std::uint32_t>(this, offsets::Actor::mCategories); }
 
@@ -35,7 +53,7 @@ public:
 
     AABB bounds() const {
         auto* component = field<void*>(this, offsets::Actor::mStateVectorComponent + offsets::BuiltInActorComponents::mAABBShapeComponent);
-        if (!component) return {};
+        if (!isPlausiblePointer(component)) return {};
         return field<AABB>(component, offsets::AABBShapeComponent::mAABB);
     }
 

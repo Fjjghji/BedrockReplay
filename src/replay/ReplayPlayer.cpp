@@ -1307,6 +1307,7 @@ bool ReplayPlayer::pinExportLightingLocked(bedrocktools::sdk::Player* player) {
 void ReplayPlayer::tick(bedrocktools::sdk::Player* player) {
     std::scoped_lock lock(mMutex);
     mLocalPlayer = player;
+    if (mState == State::Idle || mState == State::Failed || mState == State::Stopping) return;
     if (player) {
         const auto position = player->position();
         const auto rotation = player->rotation();
@@ -1315,7 +1316,6 @@ void ReplayPlayer::tick(bedrocktools::sdk::Player* player) {
             mObserverCameraState = ObserverCameraState{position, rotation};
         }
     }
-    if (mState == State::Idle || mState == State::Failed || mState == State::Stopping) return;
     try {
         if ((mState == State::StartingWorld || mState == State::LoadingSnapshot) && !mSnapshotLoaded) {
             if (const auto hudOpen = bedrockreplay::input::hudScreenOpen()) {
