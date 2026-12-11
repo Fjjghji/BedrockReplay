@@ -34,8 +34,13 @@
 #include <cctype>
 #include <cstddef>
 #include <cstdint>
+#include <csignal>
+#include <cstdio>
 #include <cstring>
 #include <dlfcn.h>
+#include <fcntl.h>
+#include <ucontext.h>
+#include <unistd.h>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -679,6 +684,69 @@ bool installHook(bedrocktools::memory::SignatureId id, void* detour, void** orig
     return handle != nullptr;
 }
 
+char gCrashLogPath[512]{};
+struct sigaction gPrevSigsegv{};
+struct sigaction gPrevSigbus{};
+struct sigaction gPrevSigabrt{};
+std::atomic_bool gCrashHandlerInstalled{false};
+
+void replayCrashHandler(int sig, siginfo_t* info, void* ucontextPtr) {
+    static std::atomic_bool handling{false};
+    if (!handling.exchange(true) && gCrashLogPath[0] != '\0') {
+        std::uintptr_t pc = 0;
+        std::uintptr_t lr = 0;
+        std::uintptr_t fault = info ? reinterpret_cast<std::uintptr_t>(info->si_addr) : 0;
+#if defined(__aarch64__)
+        if (auto* uc = static_cast<ucontext_t*>(ucontextPtr)) {
+            pc = static_cast<std::uintptr_t>(uc->uc_mcontext.pc);
+            lr = static_cast<std::uintptr_t>(uc->uc_mcontext.regs[30]);
+        }
+#endif
+        Dl_info pcInfo{};
+        Dl_info lrInfo{};
+        const char* pcMod = (pc && dladdr(reinterpret_cast<void*>(pc), &pcInfo) && pcInfo.dli_fname) ? pcInfo.dli_fname : "?";
+        const char* lrMod = (lr && dladdr(reinterpret_cast<void*>(lr), &lrInfo) && lrInfo.dli_fname) ? lrInfo.dli_fname : "?";
+        const auto pcOff = pcInfo.dli_fbase ? (pc - reinterpret_cast<std::uintptr_t>(pcInfo.dli_fbase)) : pc;
+        const auto lrOff = lrInfo.dli_fbase ? (lr - reinterpret_cast<std::uintptr_t>(lrInfo.dli_fbase)) : lr;
+        const char* pcSym = pcInfo.dli_sname ? pcInfo.dli_sname : "";
+        const char* lrSym = lrInfo.dli_sname ? lrInfo.dli_sname : "";
+        char buf[1024];
+        const int n = std::snprintf(
+            buf, sizeof(buf),
+            "[CRASH] sig=%d fault=0x%llx\n"
+            "  pc=%s+0x%llx %s\n"
+            "  lr=%s+0x%llx %s\n",
+            sig,
+            static_cast<unsigned long long>(fault),
+            pcMod, static_cast<unsigned long long>(pcOff), pcSym,
+            lrMod, static_cast<unsigned long long>(lrOff), lrSym
+        );
+        if (n > 0) {
+            const int fd = ::open(gCrashLogPath, O_WRONLY | O_CREAT | O_APPEND, 0644);
+            if (fd >= 0) {
+                (void)::write(fd, buf, static_cast<std::size_t>(n));
+                ::close(fd);
+            }
+        }
+    }
+    const struct sigaction* prev = (sig == SIGSEGV) ? &gPrevSigsegv : (sig == SIGBUS) ? &gPrevSigbus : &gPrevSigabrt;
+    sigaction(sig, prev, nullptr);
+    raise(sig);
+}
+
+void installCrashLogger() {
+    if (gCrashHandlerInstalled.exchange(true)) return;
+    const auto logPath = (bedrocktools::core::Runtime::get().configDirectory() / "bedrockreplay.log").string();
+    std::snprintf(gCrashLogPath, sizeof(gCrashLogPath), "%s", logPath.c_str());
+    struct sigaction sa{};
+    sa.sa_sigaction = replayCrashHandler;
+    sa.sa_flags = SA_SIGINFO | SA_RESETHAND;
+    sigemptyset(&sa.sa_mask);
+    sigaction(SIGSEGV, &sa, &gPrevSigsegv);
+    sigaction(SIGBUS, &sa, &gPrevSigbus);
+    sigaction(SIGABRT, &sa, &gPrevSigabrt);
+}
+
 }
 
 ReplayRuntime& ReplayRuntime::get() {
@@ -688,6 +756,7 @@ ReplayRuntime& ReplayRuntime::get() {
 
 bool ReplayRuntime::install() {
     if (mInstalled) return true;
+    installCrashLogger();
     const bool hooksReady = installHook(bedrocktools::memory::SignatureId::ScreenControllerHandleEvent, reinterpret_cast<void*>(screenHandleDetour), reinterpret_cast<void**>(&screenHandleOriginal), screenHandleHook)
         && installHook(bedrocktools::memory::SignatureId::NetworkStatisticsPacketReceivedFrom, reinterpret_cast<void*>(packetReceivedDetour), reinterpret_cast<void**>(&packetReceivedOriginal), packetReceivedHook)
         && installHook(bedrocktools::memory::SignatureId::NetworkStatisticsPacketSentTo, reinterpret_cast<void*>(packetSentDetour), reinterpret_cast<void**>(&packetSentOriginal), packetSentHook)
