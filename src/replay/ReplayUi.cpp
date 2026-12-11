@@ -2532,7 +2532,8 @@ void ReplayUi::frame() {
     const bool recording = recorderState == ReplayRecorder::State::Recording || recorderState == ReplayRecorder::State::Paused;
     const bool browser = browserVisible();
     const bool replay = activeReplayState(ReplayPlayer::get().state());
-    if (!browser && !replay && !recording) {
+    const bool inWorldRecorder = !replay && !browser && ReplayRecorder::get().hasActivePlayer();
+    if (!browser && !replay && !recording && !inWorldRecorder) {
         mRenderReady.store(false, std::memory_order_release);
         mAdvancedInputActive.store(false, std::memory_order_release);
         if (mAdvancedSceneTexture && reinterpret_cast<void*>(eglGetCurrentContext()) == mEglContext)
@@ -2560,7 +2561,6 @@ void ReplayUi::frame() {
         return;
     }
 
-    const bool inWorldRecorder = !replay && !browserVisible() && ReplayRecorder::get().hasActivePlayer();
     if (recording) captureReplayPreview(width, height);
     if (!browserVisible() && !replay && !inWorldRecorder) {
         mRenderReady.store(false, std::memory_order_release);
