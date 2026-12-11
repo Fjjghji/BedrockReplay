@@ -14,6 +14,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
+#include <cstring>
 #include <filesystem>
 #include <optional>
 #include <set>
@@ -134,8 +135,53 @@ bool isExpectedMinecraftGame(void* candidate) {
         (candidateAddress & (alignof(void*) - 1)) != 0) {
         return false;
     }
+    if (bedrocktools::core::rtti::vtable("13MinecraftGame") != nullptr) {
+        return bedrocktools::core::rtti::isInstance(candidate, "13MinecraftGame");
+    }
+    // Fallback when RTTI name differs across versions: verify live vtable[0] is executable
+    void** vt = *reinterpret_cast<void***>(candidate);
+    const auto vtAddr = reinterpret_cast<std::uintptr_t>(vt);
+    if (vtAddr < 0x10000 || (vtAddr & (alignof(void*) - 1)) != 0) return false;
+    return bedrocktools::core::rtti::isExecutableAddress(vt[0]);
+}
 
-    return bedrocktools::core::rtti::isInstance(candidate, "13MinecraftGame");
+std::uintptr_t resolveStartLocalServerFromLiveGame(void* game) {
+    if (!game) return 0;
+    void** vt = *reinterpret_cast<void***>(game);
+    if (!vt) return 0;
+    const auto readInsn = [](std::uintptr_t addr) -> std::uint32_t {
+        std::uint32_t v{};
+        std::memcpy(&v, reinterpret_cast<const void*>(addr), sizeof(v));
+        return v;
+    };
+    std::uintptr_t bestAddr = 0;
+    int bestScore = 0;
+    for (std::size_t slot = 0; slot < 360; ++slot) {
+        void* fn = vt[slot];
+        if (!bedrocktools::core::rtti::isExecutableAddress(fn)) break;
+        const auto addr = reinterpret_cast<std::uintptr_t>(fn);
+        bool hasTpidr = false;
+        bool hasX8 = false;
+        bool hasW6 = false;
+        bool hasTbzW0 = false;
+        int argMoves = 0;
+        for (std::size_t i = 0; i < 36; ++i) {
+            const auto insn = readInsn(addr + i * 4);
+            if ((insn & 0xFFFFFFE0u) == 0xD53BD040u) hasTpidr = true;
+            if ((insn & 0xFFFFFFE0u) == 0xAA0803E0u) hasX8 = true;
+            if ((insn & 0xFFFFFFE0u) == 0x2A0603E0u || (insn & 0xFFFFFFE0u) == 0xAA0603E0u) hasW6 = true;
+            if ((insn & 0xFFE0FFE0u) == 0xAA0003E0u && ((insn >> 16) & 0x1Fu) <= 5u) ++argMoves;
+            if ((insn & 0xFFF8001Fu) == 0x36000000u || (insn & 0xFF00001Fu) == 0x34000000u) hasTbzW0 = true;
+        }
+        if (argMoves >= 4 && hasW6) {
+            const int score = argMoves * 2 + (hasX8 ? 6 : 0) + (hasTbzW0 ? 4 : 0) + (hasTpidr ? 2 : 0);
+            if (score > bestScore) {
+                bestScore = score;
+                bestAddr = addr;
+            }
+        }
+    }
+    return bestAddr;
 }
 
 }
@@ -150,10 +196,12 @@ bool ReplayWorldLauncher::canLaunch() const {
     if (!client || client->localPlayer()) return false;
     const auto getterAddress = bedrocktools::memory::resolve(bedrocktools::memory::SignatureId::ClientInstanceGetMinecraftGame);
     const auto canStartAddress = bedrocktools::memory::resolve(bedrocktools::memory::SignatureId::MinecraftGameCanStartLocalServer);
-    const auto startAddress = bedrocktools::memory::resolve(bedrocktools::memory::SignatureId::MinecraftGameStartLocalServerAsync);
-    if (!getterAddress || !canStartAddress || !startAddress) return false;
+    if (!getterAddress || !canStartAddress) return false;
     auto* game = getMinecraftGame(client, getterAddress);
     if (!isExpectedMinecraftGame(game)) return false;
+    auto startAddress = bedrocktools::memory::resolve(bedrocktools::memory::SignatureId::MinecraftGameStartLocalServerAsync);
+    if (!startAddress) startAddress = resolveStartLocalServerFromLiveGame(game);
+    if (!startAddress) return false;
     using CanStartFn = bool(*)(void*);
     return reinterpret_cast<CanStartFn>(canStartAddress)(game);
 }
@@ -191,8 +239,7 @@ bool ReplayWorldLauncher::launch() {
         return false;
     }
     const auto canStartAddress = bedrocktools::memory::resolve(bedrocktools::memory::SignatureId::MinecraftGameCanStartLocalServer);
-    const auto startAddress = bedrocktools::memory::resolve(bedrocktools::memory::SignatureId::MinecraftGameStartLocalServerAsync);
-    if (!canStartAddress || !startAddress) {
+    if (!canStartAddress) {
         mStatus = "Не найдены функции локального сервера (MC " + mcVer + ")";
         return false;
     }
@@ -203,6 +250,12 @@ bool ReplayWorldLauncher::launch() {
     }
     if (!isExpectedMinecraftGame(game)) {
         mStatus = "Проверка vtable MinecraftGame не пройдена (MC " + mcVer + ")";
+        return false;
+    }
+    auto startAddress = bedrocktools::memory::resolve(bedrocktools::memory::SignatureId::MinecraftGameStartLocalServerAsync);
+    if (!startAddress) startAddress = resolveStartLocalServerFromLiveGame(game);
+    if (!startAddress) {
+        mStatus = "Не найдена StartLocalServerAsync в vtable MinecraftGame (MC " + mcVer + ")";
         return false;
     }
     using CanStartFn = bool(*)(void*);

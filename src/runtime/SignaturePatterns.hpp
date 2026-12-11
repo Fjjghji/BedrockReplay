@@ -88,7 +88,7 @@ inline constexpr std::array<SignaturePattern, bedrocktools::memory::SignatureCou
         "? ? ? D1 ? ? ? A9 ? ? ? F9 ? ? ? A9 ? ? ? A9 ? ? ? 91 57 D0 3B D5 F4 03 00 AA E0 03 02 AA ? ? ? F9 F5 03 03 2A F6 03 02 AA F3 03 01 AA ? ? ? F8 ? ? ? F9 ? ? ? F9"},
     {SignatureId::MinecraftGameCanStartLocalServer, true,
         "? ? ? 91 ? ? ? 08 ? ? ? 37 ? ? ? 91 ? ? ? 88 1F 01 00 71 E0 17 9F 1A C0 03 5F D6 E0 03 1F 2A C0 03 5F D6 ? ? ? 91"},
-    {SignatureId::MinecraftGameStartLocalServerAsync, true,
+    {SignatureId::MinecraftGameStartLocalServerAsync, false,
         "FD 7B BA A9 FC 6F 01 A9 FA 67 02 A9 F8 5F 03 A9 F6 57 04 A9 F4 4F 05 A9 FD 03 00 91 FF C3 13 D1 5C D0 3B D5 F3 03 08 AA F8 03 06 2A",
         "FD 7B ? A9 FC 6F ? A9 FA 67 ? A9 F8 5F ? A9 F6 57 ? A9 F4 4F ? A9 FD 03 00 91 FF ? ? D1 ? D0 3B D5 ? 03 08 AA ? 03 06 2A ? ? 40 F9 ? ? ? AA ? ? ? AA ? ? ? AA ? ? ? AA ? ? ? AA ? ? ? AA A8 03 1F F8 ? ? ? ? ? ? 00 36 00 08 80 52"},
     {SignatureId::LevelSettingsDefaultCtor, true,
