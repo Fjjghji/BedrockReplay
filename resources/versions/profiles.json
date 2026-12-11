@@ -1,0 +1,67 @@
+{
+  "profiles": {
+    "*": {
+      "signatures": {
+        "LevelInit": [
+          "rtti:5Level:2",
+          "FF ? ? D1 FD 7B ? A9 FC 6F ? A9 FA 67 ? A9 F8 5F ? A9 F6 57 ? A9 F4 4F ? A9 FD ? ? 91 E5 ? ? A9 ? D0 3B D5 ? ? ? ? ? ? ? 91 ? ? 40 F9 ? 03 00 AA ? 03 ? AA ? 03 06 AA"
+        ],
+        "LevelDtor": [
+          "rtti:5Level:0",
+          "FF ? ? D1 FD 7B ? A9 F8 5F ? A9 F6 57 ? A9 F4 4F ? A9 FD ? ? 91 ? D0 3B D5 ? ? ? ? 29 ? ? 91 ? ? 40 F9 F3 03 00 AA 2A ? ? 91 A8 83 1F F8 ? ? ? F9 09 00 00 F9 29 ? ? 91",
+          "FF ? ? D1 FD 7B ? A9 FA 67 ? A9 F8 5F ? A9 F6 57 ? A9 F4 4F ? A9 FD ? ? 91 ? D0 3B D5 ? ? ? ? 29 ? ? 91 ? ? 40 F9 F3 03 00 AA 2A ? ? 91 A8 83 1F F8 ? ? ? F9 09 00 00 F9 29 ? ? 91"
+        ],
+        "MinecraftPacketsCreatePacket": [
+          "1F ? ? 71 08 01 00 54 E9 03 00 2A ? ? ? ? 4A ? ? 91 8B 00 00 10 4C 79 69 78 6B 09 0C 8B 60 01 1F D6 1F 7D 00 A9 C0 03 5F D6",
+          "1F ? ? 71 ? ? 00 54 E9 03 00 2A ? ? ? ? ? ? ? 91 8B 00 00 10 ? ? ? ? 6B 09 0C 8B 60 01 1F D6 1F 7D 00 A9 C0 03 5F D6"
+        ],
+        "MinecraftGameStartLocalServerAsync": [
+          "FD 7B ? A9 FC 6F ? A9 FA 67 ? A9 F8 5F ? A9 F6 57 ? A9 F4 4F ? A9 FD 03 00 91 FF ? ? D1 ? D0 3B D5 ? 03 08 AA ? 03 06 2A ? ? 40 F9 ? ? ? AA ? ? ? AA ? ? ? AA ? ? ? AA ? ? ? AA ? ? ? AA A8 03 1F F8 ? ? ? ? ? ? 00 36 00 08 80 52",
+          "FF ? ? D1 FD 7B ? A9 FC 6F ? A9 FA 67 ? A9 F8 5F ? A9 F6 57 ? A9 F4 4F ? A9 FD ? ? 91 ? D0 3B D5 ? 03 08 AA ? 03 06 2A ? ? 40 F9 ? ? ? AA ? ? ? AA ? ? ? AA ? ? ? AA ? ? ? AA ? ? ? AA ? ? 1F F8 ? ? ? ? ? ? 00 36 00 08 80 52"
+        ],
+        "SubChunkSerialize": [
+          "? ? ? D1 ? ? ? A9 ? ? ? A9 ? ? ? A9 ? ? ? A9 ? ? ? A9 ? ? ? 91 ? D0 3B D5 ? 03 01 AA ? 03 00 AA ? ? 40 F9 E0 03 01 AA ? 03 02 2A A8 83 1F F8 28 00 40 F9 21 01 80 52",
+          "? ? ? D1 ? ? ? A9 ? ? ? A9 ? ? ? A9 ? ? ? A9 ? ? ? A9 ? ? ? 91 ? D0 3B D5 ? 03 01 AA ? 03 00 AA ? ? 40 F9 E0 03 01 AA ? 03 02 2A A8 83 1F F8 28 00 40 F9"
+        ],
+        "LevelChunkSerializeBiomes": [
+          "? ? ? D1 ? ? ? A9 ? ? ? F9 ? ? ? A9 ? ? ? A9 ? ? ? A9 ? ? ? 91 ? D0 3B D5 ? 03 01 AA ? ? 40 F9 A8 83 1F F8 ? ? ? 52 ? 68 ? 38 ? ? 00 34 ? ? ? F9 ? ? ? F9 ? ? ? EB ? ? 00 54 ? 00 80 52 1F 20 03 D5",
+          "? ? ? D1 ? ? ? A9 ? ? ? A9 ? ? ? A9 ? ? ? A9 ? ? ? A9 ? ? ? 91 ? D0 3B D5 ? 03 01 AA ? ? 40 F9 A8 83 1F F8 ? ? ? 52 ? 68 ? 38 ? ? 00 34 ? ? ? F9 ? ? ? F9 ? ? ? EB ? ? 00 54 ? 00 80 52 1F 20 03 D5",
+          "? ? ? D1 ? ? ? A9 ? ? ? A9 ? ? ? A9 ? ? ? A9 ? ? ? 91 ? D0 3B D5 ? 03 01 AA ? ? 40 F9 A8 83 1F F8 ? ? ? 52 ? 68 ? 38 ? ? 00 34 ? ? ? F9 ? ? ? F9 ? ? ? EB ? ? 00 54 ? 00 80 52 1F 20 03 D5",
+          "? ? ? D1 ? ? ? A9 ? ? ? F9 ? ? ? A9 ? ? ? A9 ? ? ? A9 ? ? ? 91 ? D0 3B D5 ? 03 01 AA ? ? 40 F9 A8 83 1F F8 ? ? ? 39 ? ? 00 34 ? ? ? F9 ? ? ? F9 ? ? ? EB ? ? 00 54 ? 00 80 52 1F 20 03 D5"
+        ]
+      },
+      "offsets": {
+        "BlockSource_fireBlockChanged": 64,
+        "BlockSource_getDimensionId": 18,
+        "BlockSource_clip": 51,
+        "ScreenController_handleEvent": 4,
+        "ClientInstance_getMinecraftGame": 79,
+        "TouchControl_draw": 5,
+        "Actor_heldItemSlot": 78,
+        "LevelRendererPlayer_updateCameraFromSetupCamera": "0x694",
+        "LevelSettings_gameType": "0x8",
+        "LevelSettings_forceGameType": "0x14",
+        "LevelSettings_generatorType": "0x18",
+        "LevelSettings_achievementsDisabled": "0x68",
+        "LevelSettings_time": "0x74",
+        "LevelSettings_cheatsEnabled": "0x96",
+        "LevelSettings_commandsEnabled": "0x98",
+        "LevelSettings_defaultSpawn": "0xD0",
+        "verifyEquipmentVtableRva": true
+      }
+    },
+    "1.26.62": {
+      "offsets": {
+        "MobEquipment_getIdRva": "0xdc02558",
+        "MobEquipment_writeRva": "0xdc02d0c",
+        "MobEquipment_payloadFromItemRva": "0xdc06064",
+        "Actor_offhandItemRva": "0xfd9ccac",
+        "MobArmor_getIdRva": "0xdbf78bc",
+        "MobArmor_writeRva": "0xdbf7f64",
+        "MobArmor_payloadDtorRva": "0xdbf7500",
+        "MobArmor_payloadFromActorRva": "0xdbfa704",
+        "verifyEquipmentVtableRva": true
+      }
+    }
+  }
+}

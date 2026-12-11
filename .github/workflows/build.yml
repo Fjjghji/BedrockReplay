@@ -1,0 +1,54 @@
+name: Build BedrockReplay (Android arm64-v8a)
+
+on:
+  push:
+    branches: [ main, master ]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python 3
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Setup Android NDK r28c
+        uses: nttld/setup-ndk@v1
+        id: setup-ndk
+        with:
+          ndk-version: r28c
+          add-to-path: false
+
+      - name: Setup xmake
+        uses: xmake-io/github-action-setup-xmake@v1
+        with:
+          xmake-version: latest
+
+      - name: Configure xmake (Android arm64-v8a release)
+        run: |
+          xmake f -y -p android -a arm64-v8a -m release --ndk="${{ steps.setup-ndk.outputs.ndk-path }}"
+
+      - name: Build BedrockReplay & package levipack
+        run: |
+          xmake -y -v
+
+      - name: Verify outputs
+        run: |
+          ls -lh build/android/arm64-v8a/release/libBedrockReplay.so
+          ls -lh build/android/arm64-v8a/release/BedrockReplay.levipack
+
+      - name: Upload BedrockReplay.levipack
+        uses: actions/upload-artifact@v4
+        with:
+          name: BedrockReplay-arm64-v8a
+          path: |
+            build/android/arm64-v8a/release/BedrockReplay.levipack
+            build/android/arm64-v8a/release/libBedrockReplay.so
+          if-no-files-found: error

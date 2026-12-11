@@ -1,0 +1,29 @@
+{
+  "format_version": 2,
+  "header": {
+    "name": "Повторы (BedrockReplay)",
+    "description": "Открывает библиотеку повторов из главного меню.",
+    "uuid": "7648c452-3aec-4902-bc72-d3c4f7a35c79",
+    "version": [
+      1,
+      1,
+      0
+    ],
+    "min_engine_version": [
+      1,
+      21,
+      0
+    ]
+  },
+  "modules": [
+    {
+      "type": "resources",
+      "uuid": "5d16d650-a173-477d-bed8-0ee68a2dde51",
+      "version": [
+        1,
+        1,
+        0
+      ]
+    }
+  ]
+}
