@@ -148,6 +148,24 @@ void* virtualFunction(std::string_view typeName, std::size_t slot) {
     return table ? table[slot] : nullptr;
 }
 
+void* vtableSlotFromEntry(const void* slot0Address, std::size_t targetSlot) {
+    if (!slot0Address) return nullptr;
+    const auto target = reinterpret_cast<std::uintptr_t>(slot0Address);
+    const std::size_t neededBytes = 2 * sizeof(std::uintptr_t) + (targetSlot + 1) * sizeof(std::uintptr_t);
+    for (const auto ref : findPointers(target)) {
+        if (ref < 2 * sizeof(std::uintptr_t)) continue;
+        if (!inReadableRange(ref - 2 * sizeof(std::uintptr_t), neededBytes)) continue;
+        std::intptr_t offsetToTop{};
+        std::memcpy(&offsetToTop, reinterpret_cast<const void*>(ref - 2 * sizeof(std::uintptr_t)), sizeof(offsetToTop));
+        if (offsetToTop != 0) continue;
+        auto** vt = reinterpret_cast<void**>(ref);
+        const auto s1 = reinterpret_cast<std::uintptr_t>(vt[1]);
+        const auto st = reinterpret_cast<std::uintptr_t>(vt[targetSlot]);
+        if (inExecutable(s1) && inExecutable(st)) return vt[targetSlot];
+    }
+    return nullptr;
+}
+
 bool isInstance(const void* object, std::string_view typeName) {
     if (!object) return false;
     auto** expected = vtable(typeName);

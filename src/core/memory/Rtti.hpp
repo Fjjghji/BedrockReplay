@@ -9,6 +9,7 @@ namespace bedrocktools::core::rtti {
 
 void** vtable(std::string_view typeName);
 void* virtualFunction(std::string_view typeName, std::size_t slot);
+void* vtableSlotFromEntry(const void* slot0Address, std::size_t targetSlot);
 bool isInstance(const void* object, std::string_view typeName);
 bool isExecutableAddress(const void* address);
 std::uintptr_t libraryBase();

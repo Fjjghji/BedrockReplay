@@ -337,8 +337,68 @@ bool resolveSelectedUnlocked(const std::vector<std::size_t>& ids, bool reportDia
         return false;
     };
 
-    // 4a. MinecraftGameStartLocalServerAsync: scan 13MinecraftGame primary vtable for 7-arg + TBZ W0,#0 method
+    // 4a-0. LevelInit from LevelDtor vtable[0] -> vtable[2] (zero-RTTI, works even if typeinfo names changed)
+    constexpr auto kLevelInitId = static_cast<std::size_t>(SignatureId::LevelInit);
+    constexpr auto kLevelDtorId = static_cast<std::size_t>(SignatureId::LevelDtor);
+    if (gAddresses[kLevelInitId].load(std::memory_order_relaxed) == 0) {
+        const auto dtorAddr = gAddresses[kLevelDtorId].load(std::memory_order_relaxed);
+        if (dtorAddr != 0) {
+            if (void* fn = bedrocktools::core::rtti::vtableSlotFromEntry(reinterpret_cast<const void*>(dtorAddr), 2)) {
+                gAddresses[kLevelInitId].store(reinterpret_cast<std::uintptr_t>(fn), std::memory_order_relaxed);
+            }
+        }
+    }
+
+    // 4a. MinecraftGameStartLocalServerAsync:
+    //     First try direct BL xref to already-resolved MinecraftGameCanStartLocalServer (zero-RTTI!),
+    //     then fall back to 13MinecraftGame vtable scan.
     constexpr auto kStartLocalId = static_cast<std::size_t>(SignatureId::MinecraftGameStartLocalServerAsync);
+    if (gAddresses[kStartLocalId].load(std::memory_order_relaxed) == 0) {
+        const auto canStartAddr = gAddresses[static_cast<std::size_t>(SignatureId::MinecraftGameCanStartLocalServer)].load(std::memory_order_relaxed);
+        if (canStartAddr != 0) {
+            for (const auto& seg : gSegments) {
+                const auto sb = reinterpret_cast<std::uintptr_t>(seg.start);
+                const auto se = sb + seg.size;
+                if (canStartAddr < sb || canStartAddr >= se) continue;
+                constexpr std::uintptr_t kWindow = 0x40000;
+                const auto scanStart = (canStartAddr > sb + kWindow) ? ((canStartAddr - kWindow) & ~std::uintptr_t{3}) : sb;
+                const auto scanEnd = (se - canStartAddr > kWindow) ? ((canStartAddr + kWindow) & ~std::uintptr_t{3}) : se;
+                std::uintptr_t bestFn = 0;
+                std::uintptr_t bestDist = std::numeric_limits<std::uintptr_t>::max();
+                for (std::uintptr_t pc = scanStart; pc + 8 <= scanEnd; pc += 4) {
+                    const auto insn = readInsn(pc);
+                    if ((insn & 0xFC000000u) != 0x94000000u) continue; // BL
+                    const auto signedImm26 = static_cast<std::int32_t>(insn << 6) >> 6;
+                    const auto target = static_cast<std::uintptr_t>(
+                        static_cast<std::int64_t>(pc) + static_cast<std::int64_t>(signedImm26) * 4);
+                    if (target != canStartAddr) continue;
+                    // Walk backwards up to 48 instructions to find function prologue with X8 return-value move
+                    bool hasX8 = false;
+                    for (std::size_t back = 1; back <= 48 && pc >= sb + back * 4; ++back) {
+                        const auto p = pc - back * 4;
+                        const auto prev = readInsn(p);
+                        if ((prev & 0xFFFFFFE0u) == 0xAA0803E0u) hasX8 = true;
+                        const bool isStpPre = (prev & 0xFFC07FFFu) == 0xA9807BFDu;
+                        const bool isSubSp = (prev & 0xFF8003FFu) == 0xD10003FFu
+                            && p + 4 < se
+                            && (readInsn(p + 4) & 0xFFC07FFFu) == 0xA9007BFDu;
+                        if ((isStpPre || isSubSp) && hasX8) {
+                            const auto dist = (p > canStartAddr) ? (p - canStartAddr) : (canStartAddr - p);
+                            if (dist < bestDist) {
+                                bestDist = dist;
+                                bestFn = p;
+                            }
+                            break;
+                        }
+                    }
+                }
+                if (bestFn != 0) {
+                    gAddresses[kStartLocalId].store(bestFn, std::memory_order_relaxed);
+                }
+                break;
+            }
+        }
+    }
     if (gAddresses[kStartLocalId].load(std::memory_order_relaxed) == 0) {
         if (auto** vt = bedrocktools::core::rtti::vtable("13MinecraftGame")) {
             std::uintptr_t matched = 0;
