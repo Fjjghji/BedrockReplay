@@ -384,7 +384,7 @@ bool resolveSelectedUnlocked(const std::vector<std::size_t>& ids, bool reportDia
                 const auto sb = reinterpret_cast<std::uintptr_t>(seg.start);
                 const auto se = sb + seg.size;
                 if (anchor < sb || anchor >= se) continue;
-                constexpr std::uintptr_t kWindow = 0x60000;
+                constexpr std::uintptr_t kWindow = 0x100000;
                 const auto scanStart = (anchor > sb + kWindow) ? ((anchor - kWindow) & ~std::uintptr_t{3}) : sb;
                 const auto scanEnd = (se - anchor > kWindow) ? ((anchor + kWindow) & ~std::uintptr_t{3}) : se;
                 std::uintptr_t bestAddr = 0;
@@ -392,19 +392,21 @@ bool resolveSelectedUnlocked(const std::vector<std::size_t>& ids, bool reportDia
                 int matchCount = 0;
                 for (std::uintptr_t p = scanStart; p + 96 <= scanEnd; p += 4) {
                     const auto i0 = readInsn(p);
-                    if ((i0 & 0xFF8003FFu) != 0xD10003FFu) continue; // SUB SP, SP, #imm
+                    const bool isSubSp = (i0 & 0xFF8003FFu) == 0xD10003FFu;
+                    const bool isStpPre = (i0 & 0xFFC07FFFu) == 0xA9807BFDu;
+                    if (!isSubSp && !isStpPre) continue;
                     bool hasTpidr = false;
                     bool hasMovX1 = false;
                     bool hasCbz = false;
                     bool hasCmpBeq = false;
                     int ldrX0Count = 0;
-                    for (std::size_t k = 1; k < 24; ++k) {
+                    for (std::size_t k = 1; k < 28; ++k) {
                         const auto insn = readInsn(p + k * 4);
                         if ((insn & 0xFFFFFFE0u) == 0xD53BD040u) hasTpidr = true;
                         else if ((insn & 0xFFFFFFE0u) == 0xAA0103E0u) hasMovX1 = true;
                         else if ((insn & 0xFF000000u) == 0x34000000u) hasCbz = true;
                         else if ((insn & 0xFFC003E0u) == 0xF9400000u) ++ldrX0Count;
-                        else if ((insn & 0xFFE0FC1Fu) == 0xEB00001Fu && k + 1 < 24 &&
+                        else if ((insn & 0xFFE0FC1Fu) == 0xEB00001Fu && k + 1 < 28 &&
                                  (readInsn(p + (k + 1) * 4) & 0xFF00001Fu) == 0x54000000u) {
                             hasCmpBeq = true;
                         }
@@ -418,7 +420,7 @@ bool resolveSelectedUnlocked(const std::vector<std::size_t>& ids, bool reportDia
                         ++matchCount;
                     }
                 }
-                if (matchCount >= 1 && matchCount <= 3 && bestAddr != 0) {
+                if (matchCount >= 1 && matchCount <= 8 && bestAddr != 0) {
                     gAddresses[kBiomesId].store(bestAddr, std::memory_order_relaxed);
                 }
                 break;

@@ -59,18 +59,28 @@ bool inExecutable(std::uintptr_t address) {
     return false;
 }
 
-std::uintptr_t findName(std::string_view name) {
-    std::string needle(name);
+std::vector<std::uintptr_t> findNames(std::string_view name) {
+    std::vector<std::uintptr_t> results;
+    std::string needle;
+    needle.reserve(name.size() + 2);
+    needle.push_back('\0');
+    needle.append(name);
     needle.push_back('\0');
     const auto* first = reinterpret_cast<const unsigned char*>(needle.data());
     const auto* last = first + needle.size();
     for (const auto& segment : image().segments) {
+        if ((segment.flags & PF_X) != 0) continue;
         const auto* begin = reinterpret_cast<const unsigned char*>(segment.begin);
         const auto* end = reinterpret_cast<const unsigned char*>(segment.end);
-        const auto* found = std::search(begin, end, first, last);
-        if (found != end) return reinterpret_cast<std::uintptr_t>(found);
+        const auto* cur = begin;
+        while (cur < end) {
+            const auto* found = std::search(cur, end, first, last);
+            if (found == end) break;
+            results.push_back(reinterpret_cast<std::uintptr_t>(found + 1));
+            cur = found + 1;
+        }
     }
-    return 0;
+    return results;
 }
 
 std::vector<std::uintptr_t> findPointers(std::uintptr_t value) {
@@ -96,23 +106,23 @@ bool inReadableRange(std::uintptr_t address, std::size_t bytes) {
 }
 
 void** resolve(std::string_view typeName) {
-    const auto name = findName(typeName);
-    if (!name) return nullptr;
-    for (const auto nameRef : findPointers(name)) {
-        if (nameRef < sizeof(std::uintptr_t)) continue;
-        const auto typeInfo = nameRef - sizeof(std::uintptr_t);
-        for (const auto typeInfoRef : findPointers(typeInfo)) {
-            if (typeInfoRef < sizeof(std::intptr_t)) continue;
-            if (!inReadableRange(typeInfoRef - sizeof(std::intptr_t), sizeof(std::intptr_t) + 3 * sizeof(std::uintptr_t))) {
-                continue;
+    for (const auto name : findNames(typeName)) {
+        for (const auto nameRef : findPointers(name)) {
+            if (nameRef < sizeof(std::uintptr_t)) continue;
+            const auto typeInfo = nameRef - sizeof(std::uintptr_t);
+            for (const auto typeInfoRef : findPointers(typeInfo)) {
+                if (typeInfoRef < sizeof(std::intptr_t)) continue;
+                if (!inReadableRange(typeInfoRef - sizeof(std::intptr_t), sizeof(std::intptr_t) + 3 * sizeof(std::uintptr_t))) {
+                    continue;
+                }
+                std::intptr_t offsetToTop{};
+                std::memcpy(&offsetToTop, reinterpret_cast<const void*>(typeInfoRef - sizeof(std::intptr_t)), sizeof(offsetToTop));
+                if (offsetToTop != 0) continue;
+                auto** addressPoint = reinterpret_cast<void**>(typeInfoRef + sizeof(std::uintptr_t));
+                const auto first = reinterpret_cast<std::uintptr_t>(addressPoint[0]);
+                const auto second = reinterpret_cast<std::uintptr_t>(addressPoint[1]);
+                if (inExecutable(first) && (inExecutable(second) || second == 0)) return addressPoint;
             }
-            std::intptr_t offsetToTop{};
-            std::memcpy(&offsetToTop, reinterpret_cast<const void*>(typeInfoRef - sizeof(std::intptr_t)), sizeof(offsetToTop));
-            if (offsetToTop != 0) continue;
-            auto** addressPoint = reinterpret_cast<void**>(typeInfoRef + sizeof(std::uintptr_t));
-            const auto first = reinterpret_cast<std::uintptr_t>(addressPoint[0]);
-            const auto second = reinterpret_cast<std::uintptr_t>(addressPoint[1]);
-            if (inExecutable(first) && (inExecutable(second) || second == 0)) return addressPoint;
         }
     }
     return nullptr;
