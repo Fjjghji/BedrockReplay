@@ -1089,7 +1089,7 @@ void ReplayUi::drawBrowser() {
         ImGui::Separator();
         const auto bridge = ReplayVoice::get().bridgeStatus();
         ImGui::TextDisabled("Мост VoiceCraft 3D");
-        ImGui::TextWrapped("UDP 127.0.0.1:%u — %s", bridge.port,
+        ImGui::TextWrapped("UDP 127.0.0.1:%u - %s", bridge.port,
             bridge.running ? "готов к записи голосов" : "не запущен");
         const auto mcVer = bedrockreplay::compat::VersionProfile::get().detectedVersion();
         if (!mcVer.empty() && mcVer != "unknown") {

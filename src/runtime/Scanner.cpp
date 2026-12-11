@@ -375,6 +375,17 @@ bool resolveSelectedUnlocked(const std::vector<std::size_t>& ids, bool reportDia
         }
     }
 
+    // 4a-1. LoopbackPacketSenderSendToServer from zero-RTTI LoopbackPacketSender vtable[5]
+    constexpr auto kSendToServerId = static_cast<std::size_t>(SignatureId::LoopbackPacketSenderSendToServer);
+    if (gAddresses[kSendToServerId].load(std::memory_order_relaxed) == 0) {
+        if (auto** vt = bedrocktools::core::rtti::loopbackPacketSenderVtable()) {
+            void* fn = vt[5];
+            if (bedrocktools::core::rtti::isExecutableAddress(fn)) {
+                gAddresses[kSendToServerId].store(reinterpret_cast<std::uintptr_t>(fn), std::memory_order_relaxed);
+            }
+        }
+    }
+
     // 4a. MinecraftGameStartLocalServerAsync:
     //     Scan full executable segment for direct BL xref to already-resolved MinecraftGameCanStartLocalServer
     //     (scored by X8/TBZ/CBZ + proximity), then fall back to adjacent vtable slot & 13MinecraftGame vtable scan.

@@ -711,6 +711,11 @@ bool ReplayRecorder::observeClientPacket(const bedrocktools::sdk::Packet& packet
         }
         return false;
     }
+    if (id == MinecraftPacketIds::ChangeDimension) {
+        std::scoped_lock lock(mMutex);
+        mCachedFullChunkMap.clear();
+        mCachedSubChunkPackets.clear();
+    }
     if (id == MinecraftPacketIds::AddActor || id == MinecraftPacketIds::AddItemActor) return false;
     const auto semantics = describePacketLifecycle(id);
     if (semantics.lifecycle == PacketLifecycle::Ignore) return false;
@@ -839,7 +844,12 @@ bool ReplayRecorder::beginRecordingLocked(bedrocktools::sdk::Player& player) {
     }
 
     const int dimensionId = region->dimensionId();
-    const auto position = player.position();
+    auto position = player.position();
+    if (position.x == 0.0f && position.y == 0.0f && position.z == 0.0f) {
+        if (auto* ctx = reinterpret_cast<EntityContext*>(player.entityContext()); ctx && player.hasValidEntityContext()) {
+            if (auto* rp = ctx->tryGetComponent<RenderPositionComponent>()) position = rp->mValue;
+        }
+    }
     const auto rotation = player.rotation();
     SnapshotContext context{};
     context.dimensionId = dimensionId;
@@ -849,7 +859,9 @@ bool ReplayRecorder::beginRecordingLocked(bedrocktools::sdk::Player& player) {
     context.pitch = rotation.x;
     context.yaw = rotation.y;
 
-    bedrockreplay::compat::VersionProfile::get().appendDiagnosticLine("[Trace] Rec 1: level+time");
+    bedrockreplay::compat::VersionProfile::get().appendDiagnosticLine(
+        "[Trace] Rec 1: pos=(" + std::to_string(position.x) + ","
+        + std::to_string(position.y) + "," + std::to_string(position.z) + ")");
     auto* level = player.level();
     const auto getTimeAddress = bedrocktools::memory::resolve(bedrocktools::memory::SignatureId::Time);
     if (!level || !getTimeAddress) {
@@ -917,23 +929,22 @@ bool ReplayRecorder::beginRecordingLocked(bedrocktools::sdk::Player& player) {
     mRecordedLocalRuntimeId = ReplayRecordedPlayerRuntimeId;
     const bool exact12662 = bedrockreplay::compat::VersionProfile::get().detectedVersion() == "1.26.62";
     bedrockreplay::compat::VersionProfile::get().appendDiagnosticLine("[Trace] Rec 4c: playerList");
-    if (exact12662) {
-        if (auto playerList = native::createPlayerListAddPacket(
-                *level,
-                *sourcePlayerUuid,
-                sourceUniqueId,
-                native::replayPlayerUuid(),
-                ReplayRecordedPlayerUniqueId
-            )) {
-            std::string payload;
-            if (native::serialize(*playerList, payload)) {
-                freshPlayerListPacket = {
-                    static_cast<int>(MinecraftPacketIds::PlayerList),
-                    std::move(payload)
-                };
-            }
+    if (auto playerList = native::createPlayerListAddPacket(
+            *level,
+            *sourcePlayerUuid,
+            sourceUniqueId,
+            native::replayPlayerUuid(),
+            ReplayRecordedPlayerUniqueId
+        )) {
+        std::string payload;
+        if (native::serialize(*playerList, payload)) {
+            freshPlayerListPacket = {
+                static_cast<int>(MinecraftPacketIds::PlayerList),
+                std::move(payload)
+            };
         }
-    } else if (!mPlayerListSnapshotPackets.empty()) {
+    }
+    if (freshPlayerListPacket.payload.empty() && !mPlayerListSnapshotPackets.empty()) {
         freshPlayerListPacket = mPlayerListSnapshotPackets.back();
     }
     if (freshPlayerListPacket.payload.empty() && exact12662) {

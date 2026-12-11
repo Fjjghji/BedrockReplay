@@ -716,6 +716,30 @@ void* packetHandler(const bedrocktools::sdk::Packet& packet) {
     return *reinterpret_cast<void* const*>(reinterpret_cast<std::uintptr_t>(&packet) + bedrocktools::sdk::offsets::Packet::mHandler);
 }
 
+namespace {
+thread_local int gReplaySelfDispatchDepth = 0;
+
+struct SelfDispatchGuard {
+    SelfDispatchGuard() { ++gReplaySelfDispatchDepth; }
+    ~SelfDispatchGuard() { --gReplaySelfDispatchDepth; }
+};
+
+bool isMappedReadable(const void* ptr) {
+    if (!bedrocktools::sdk::Actor::isPlausiblePointer(ptr)) return false;
+    static const std::uintptr_t pageSize = [] {
+        const long p = sysconf(_SC_PAGESIZE);
+        return p > 0 ? static_cast<std::uintptr_t>(p) : std::uintptr_t{4096};
+    }();
+    const auto raw = reinterpret_cast<std::uintptr_t>(ptr) & 0x00FFFFFFFFFFFFFFULL;
+    const auto page = raw & ~(pageSize - 1);
+    return msync(reinterpret_cast<void*>(page), pageSize, MS_ASYNC) == 0;
+}
+}
+
+bool isReplaySelfDispatch() {
+    return gReplaySelfDispatchDepth > 0;
+}
+
 bool dispatch(std::shared_ptr<bedrocktools::sdk::Packet>& packet, void* networkIdentifier, void* networkCallback) {
     if (!packet || !networkIdentifier || !networkCallback) return false;
     void* dispatcher = packetHandler(*packet);
@@ -723,6 +747,7 @@ bool dispatch(std::shared_ptr<bedrocktools::sdk::Packet>& packet, void* networkI
     auto** table = *reinterpret_cast<void***>(dispatcher);
     if (!table || !table[2]) return false;
     try {
+        SelfDispatchGuard guard;
         using Fn = void (*)(void*, void*, void*, std::shared_ptr<bedrocktools::sdk::Packet>&);
         reinterpret_cast<Fn>(table[2])(dispatcher, networkIdentifier, networkCallback, packet);
         return true;
@@ -901,73 +926,121 @@ std::vector<bedrocktools::sdk::Actor*> runtimeActors(bedrocktools::sdk::Level& l
     const auto address = bedrocktools::memory::resolve(bedrocktools::memory::SignatureId::ActorManagerList);
     if (!address) return {};
 
-    static std::atomic<int> cachedOffset{-1};
-    static std::atomic<bool> cachedInline{false};
-
-    auto isMappedReadable = [](const void* ptr) -> bool {
-        if (!bedrocktools::sdk::Actor::isPlausiblePointer(ptr)) return false;
-        static const std::uintptr_t pageSize = [] {
-            const long p = sysconf(_SC_PAGESIZE);
-            return p > 0 ? static_cast<std::uintptr_t>(p) : std::uintptr_t{4096};
-        }();
-        const auto raw = reinterpret_cast<std::uintptr_t>(ptr) & 0x00FFFFFFFFFFFFFFULL;
-        const auto page = raw & ~(pageSize - 1);
-        return msync(reinterpret_cast<void*>(page), pageSize, MS_ASYNC) == 0;
+    using Fn = std::vector<void*> (*)(void*);
+    const auto callList = [address](void* mgr) -> std::vector<bedrocktools::sdk::Actor*> {
+        if (!isMappedReadable(mgr)) return {};
+        try {
+            auto raw = reinterpret_cast<Fn>(address)(mgr);
+            std::vector<bedrocktools::sdk::Actor*> actors;
+            actors.reserve(raw.size());
+            for (auto* actor : raw) if (actor) actors.push_back(static_cast<bedrocktools::sdk::Actor*>(actor));
+            return actors;
+        } catch (...) {
+            return {};
+        }
     };
 
+    static std::atomic<int> cachedOffset{-1};
+    static std::atomic<bool> cachedIsPtr{true};
+
     const auto lvlBase = reinterpret_cast<std::uintptr_t>(&level);
-    void* manager = nullptr;
     const int offCached = cachedOffset.load(std::memory_order_acquire);
     if (offCached >= 0) {
-        if (cachedInline.load(std::memory_order_acquire)) {
-            manager = reinterpret_cast<void*>(lvlBase + static_cast<std::size_t>(offCached));
-        } else {
-            void* cand = *reinterpret_cast<void* const*>(lvlBase + static_cast<std::size_t>(offCached));
-            if (bedrocktools::sdk::Actor::isPlausiblePointer(cand)) manager = cand;
-        }
-    } else if (auto** expectedVt = bedrocktools::core::rtti::actorManagerVtable()) {
-        // First check canonical offset 0x478, then scan Level+0x200..0x800 safely using msync page check
-        const auto checkAt = [&](std::size_t off) -> bool {
-            void* raw = *reinterpret_cast<void* const*>(lvlBase + off);
-            if (reinterpret_cast<void**>(raw) == expectedVt) {
-                manager = reinterpret_cast<void*>(lvlBase + off);
-                cachedInline.store(true, std::memory_order_release);
-                cachedOffset.store(static_cast<int>(off), std::memory_order_release);
-                bedrockreplay::compat::VersionProfile::get().appendDiagnosticLine(
-                    "[ActorManager] found inline at Level+" + std::to_string(off));
-                return true;
-            }
-            if (isMappedReadable(raw)) {
-                auto** vt = *reinterpret_cast<void***>(raw);
-                if (vt == expectedVt) {
-                    manager = raw;
-                    cachedInline.store(false, std::memory_order_release);
-                    cachedOffset.store(static_cast<int>(off), std::memory_order_release);
-                    bedrockreplay::compat::VersionProfile::get().appendDiagnosticLine(
-                        "[ActorManager] found ptr at Level+" + std::to_string(off));
-                    return true;
+        void* mgr = cachedIsPtr.load(std::memory_order_acquire)
+            ? *reinterpret_cast<void* const*>(lvlBase + static_cast<std::size_t>(offCached))
+            : reinterpret_cast<void*>(lvlBase + static_cast<std::size_t>(offCached));
+        return callList(mgr);
+    }
+
+    // Discover Level::mActorManager directly from live Level vtable thunks targeting ActorManagerList
+    // (e.g. "LDR X0, [X0, #0x478]; B ActorManagerList") - works across all versions with zero RTTI.
+    struct Candidate {
+        std::size_t slot{};
+        std::size_t offset{};
+        bool isPtr{true};
+    };
+    std::vector<Candidate> candidates;
+    auto** vt = *reinterpret_cast<void***>(&level);
+    if (isMappedReadable(vt)) {
+        for (std::size_t slot = 200; slot <= 460; ++slot) {
+            if (!isMappedReadable(&vt[slot])) break;
+            void* fn = vt[slot];
+            if (!bedrocktools::core::rtti::isExecutableAddress(fn)) continue;
+            const auto fnAddr = reinterpret_cast<std::uintptr_t>(fn);
+            std::uint32_t insns[6]{};
+            std::memcpy(insns, fn, sizeof(insns));
+            for (std::size_t k = 0; k < 6; ++k) {
+                const auto insn = insns[k];
+                if (insn == 0xD65F03C0u) break; // RET - never bleed into adjacent function
+                const auto op = insn & 0xFC000000u;
+                if (op == 0x14000000u || op == 0x94000000u) {
+                    const auto signedImm26 = static_cast<std::int32_t>(insn << 6) >> 6;
+                    const auto target = static_cast<std::uintptr_t>(
+                        static_cast<std::int64_t>(fnAddr + k * 4) + static_cast<std::int64_t>(signedImm26) * 4);
+                    if (target == address && k >= 1) {
+                        const auto i0 = insns[0];
+                        if ((i0 & 0xFFC003FFu) == 0xF9400000u) {
+                            const auto off = static_cast<std::size_t>(((i0 >> 10) & 0xFFFu) * 8u);
+                            candidates.push_back({slot, off, true});
+                        } else if ((i0 & 0xFF8003FFu) == 0x91000000u) {
+                            const auto imm = static_cast<std::size_t>((i0 >> 10) & 0xFFFu);
+                            const auto off = ((i0 >> 22) & 1u) ? (imm << 12u) : imm;
+                            candidates.push_back({slot, off, false});
+                        }
+                    }
+                    if (op == 0x14000000u) break; // Unconditional tail-call B
                 }
             }
-            return false;
-        };
-        if (!checkAt(bedrocktools::sdk::offsets::Level::mActorManager)) {
-            for (std::size_t off = 0x200; off <= 0x800; off += sizeof(void*)) {
-                if (off == bedrocktools::sdk::offsets::Level::mActorManager) continue;
-                if (checkAt(off)) break;
-            }
         }
     }
-    if (!manager) return {};
-    using Fn = std::vector<void*> (*)(void*);
-    try {
-        auto raw = reinterpret_cast<Fn>(address)(manager);
-        std::vector<bedrocktools::sdk::Actor*> actors;
-        actors.reserve(raw.size());
-        for (auto* actor : raw) if (actor) actors.push_back(static_cast<bedrocktools::sdk::Actor*>(actor));
-        return actors;
-    } catch (...) {
-        return {};
+
+    // Prefer offsets closest to canonical Level::mActorManager (0x478)
+    constexpr auto kCanonical = bedrocktools::sdk::offsets::Level::mActorManager;
+    std::sort(candidates.begin(), candidates.end(), [](const Candidate& a, const Candidate& b) {
+        const auto da = a.offset > kCanonical ? a.offset - kCanonical : kCanonical - a.offset;
+        const auto db = b.offset > kCanonical ? b.offset - kCanonical : kCanonical - b.offset;
+        return da < db;
+    });
+
+    std::vector<bedrocktools::sdk::Actor*> bestActors;
+    int bestIdx = -1;
+    for (std::size_t i = 0; i < candidates.size(); ++i) {
+        const auto& c = candidates[i];
+        void* mgr = c.isPtr
+            ? *reinterpret_cast<void* const*>(lvlBase + c.offset)
+            : reinterpret_cast<void*>(lvlBase + c.offset);
+        auto list = callList(mgr);
+        if (list.size() > bestActors.size()) {
+            bestActors = std::move(list);
+            bestIdx = static_cast<int>(i);
+        }
     }
+    if (bestIdx >= 0 && !bestActors.empty()) {
+        const auto& win = candidates[static_cast<std::size_t>(bestIdx)];
+        cachedIsPtr.store(win.isPtr, std::memory_order_release);
+        cachedOffset.store(static_cast<int>(win.offset), std::memory_order_release);
+        bedrockreplay::compat::VersionProfile::get().appendDiagnosticLine(
+            "[ActorManager] slot=" + std::to_string(win.slot)
+            + " off=" + std::to_string(win.offset)
+            + " ptr=" + std::to_string(win.isPtr)
+            + " count=" + std::to_string(bestActors.size()));
+        return bestActors;
+    }
+
+    // Last-resort fallback: canonical offset 0x478 if readable
+    if (candidates.empty()) {
+        void* raw = *reinterpret_cast<void* const*>(lvlBase + kCanonical);
+        auto list = callList(raw);
+        if (!list.empty()) {
+            cachedIsPtr.store(true, std::memory_order_release);
+            cachedOffset.store(static_cast<int>(kCanonical), std::memory_order_release);
+            bedrockreplay::compat::VersionProfile::get().appendDiagnosticLine(
+                "[ActorManager] canonical off=" + std::to_string(kCanonical)
+                + " count=" + std::to_string(list.size()));
+            return list;
+        }
+    }
+    return bestActors;
 }
 
 bool actorIsPlayer(bedrocktools::sdk::Actor& actor) {
@@ -1137,24 +1210,102 @@ std::shared_ptr<bedrocktools::sdk::Packet> createPlayerListAddPacket(
     );
     if (!entries.empty()) return {};
     auto** table = *reinterpret_cast<void***>(&level);
-    if (!table || !table[bedrocktools::sdk::offsets::VTable::LevelGetPlayerList]) return {};
-    using GetPlayerListFn = void* (*)(bedrocktools::sdk::Level*);
-    auto* playerList = reinterpret_cast<GetPlayerListFn>(
-        table[bedrocktools::sdk::offsets::VTable::LevelGetPlayerList]
-    )(&level);
+    if (!isMappedReadable(table)) return {};
+
+    // Self-verifying multi-version PlayerList locator: decode pure ADD/LDR getter slots on Level's
+    // live vtable (never blind-calling arbitrary slots) and verify candidate maps against the exact
+    // 128-bit sourceUuid + 64-bit sourceUniqueId + readable skinImpl pointer.
+    const auto lvlBase = reinterpret_cast<std::uintptr_t>(&level);
+    const auto decodeGetter = [lvlBase](void* fn) -> void* {
+        if (!bedrocktools::core::rtti::isExecutableAddress(fn)) return nullptr;
+        std::uint32_t insns[3]{};
+        std::memcpy(insns, fn, sizeof(insns));
+        // Pattern 1: ADD X0, X0, #imm[, LSL #12]; RET
+        if ((insns[0] & 0xFF8003FFu) == 0x91000000u && insns[1] == 0xD65F03C0u) {
+            const std::size_t imm = (insns[0] >> 10) & 0xFFFu;
+            const std::size_t off = ((insns[0] >> 22) & 1u) ? (imm << 12u) : imm;
+            return reinterpret_cast<void*>(lvlBase + off);
+        }
+        // Pattern 2: ADD X0, X0, #hi, LSL #12; ADD X0, X0, #lo; RET
+        if ((insns[0] & 0xFF8003FFu) == 0x91000000u
+            && (insns[1] & 0xFF8003FFu) == 0x91000000u
+            && insns[2] == 0xD65F03C0u) {
+            const std::size_t imm0 = (insns[0] >> 10) & 0xFFFu;
+            const std::size_t off0 = ((insns[0] >> 22) & 1u) ? (imm0 << 12u) : imm0;
+            const std::size_t imm1 = (insns[1] >> 10) & 0xFFFu;
+            const std::size_t off1 = ((insns[1] >> 22) & 1u) ? (imm1 << 12u) : imm1;
+            return reinterpret_cast<void*>(lvlBase + off0 + off1);
+        }
+        // Pattern 3: LDR X0, [X0, #imm]; RET
+        if ((insns[0] & 0xFFC003FFu) == 0xF9400000u && insns[1] == 0xD65F03C0u) {
+            const std::size_t off = ((insns[0] >> 10) & 0xFFFu) * 8u;
+            if (!isMappedReadable(reinterpret_cast<const void*>(lvlBase + off))) return nullptr;
+            void* ptr = *reinterpret_cast<void* const*>(lvlBase + off);
+            return isMappedReadable(ptr) ? ptr : nullptr;
+        }
+        return nullptr;
+    };
+
+    const auto matchesPlayerListMap = [&](void* candidate) -> bool {
+        if (!isMappedReadable(candidate)) return false;
+        const auto firstNodeAddr = reinterpret_cast<std::uintptr_t>(candidate)
+            + bedrocktools::sdk::offsets::PlayerListMap::mFirstNode;
+        if (!isMappedReadable(reinterpret_cast<const void*>(firstNodeAddr))) return false;
+        void* node = *reinterpret_cast<void* const*>(firstNodeAddr);
+        for (std::size_t i = 0; node && i < 256; ++i) {
+            if (!isMappedReadable(node)) return false;
+            const auto entryAddr = reinterpret_cast<std::uintptr_t>(node)
+                + bedrocktools::sdk::offsets::PlayerListMap::mNodeEntry;
+            if (!isMappedReadable(reinterpret_cast<const void*>(entryAddr))
+                || !isMappedReadable(reinterpret_cast<const void*>(entryAddr + sizeof(PlayerListEntryLayout) - 1))) {
+                return false;
+            }
+            const auto* liveEntry = reinterpret_cast<const PlayerListEntryLayout*>(entryAddr);
+            if (liveEntry->uuid == sourceUuid && liveEntry->uniqueId == sourceUniqueId
+                && isMappedReadable(liveEntry->skin.skinImpl.get())) {
+                return true;
+            }
+            node = *reinterpret_cast<void* const*>(node);
+        }
+        return false;
+    };
+
+    void* playerList = nullptr;
+    std::size_t matchedSlot = 0;
+    const auto trySlot = [&](std::size_t slot) -> bool {
+        if (!isMappedReadable(&table[slot])) return false;
+        void* cand = decodeGetter(table[slot]);
+        if (cand && matchesPlayerListMap(cand)) {
+            playerList = cand;
+            matchedSlot = slot;
+            return true;
+        }
+        return false;
+    };
+    if (!trySlot(bedrocktools::sdk::offsets::VTable::LevelGetPlayerList)) {
+        for (std::size_t slot = 260; slot <= 440; ++slot) {
+            if (slot == bedrocktools::sdk::offsets::VTable::LevelGetPlayerList) continue;
+            if (trySlot(slot)) break;
+        }
+    }
     if (!playerList) return {};
+
     bool localEntryFound = false;
     auto* node = bedrocktools::sdk::field<void*>(
         playerList,
         bedrocktools::sdk::offsets::PlayerListMap::mFirstNode
     );
     for (std::size_t index = 0; node && index < 1024; ++index) {
-        auto* liveEntry = reinterpret_cast<const PlayerListEntryLayout*>(
-            reinterpret_cast<std::uintptr_t>(node)
-            + bedrocktools::sdk::offsets::PlayerListMap::mNodeEntry
-        );
+        if (!isMappedReadable(node)) break;
+        const auto entryAddr = reinterpret_cast<std::uintptr_t>(node)
+            + bedrocktools::sdk::offsets::PlayerListMap::mNodeEntry;
+        if (!isMappedReadable(reinterpret_cast<const void*>(entryAddr))
+            || !isMappedReadable(reinterpret_cast<const void*>(entryAddr + sizeof(PlayerListEntryLayout) - 1))) {
+            break;
+        }
+        auto* liveEntry = reinterpret_cast<const PlayerListEntryLayout*>(entryAddr);
         node = *reinterpret_cast<void**>(node);
-        if (!liveEntry->uniqueId || !liveEntry->skin.skinImpl
+        if (!liveEntry->uniqueId || !isMappedReadable(liveEntry->skin.skinImpl.get())
             || std::all_of(liveEntry->uuid.begin(), liveEntry->uuid.end(), [](std::uint8_t byte) { return byte == 0; })) {
             continue;
         }
@@ -1176,7 +1327,15 @@ std::shared_ptr<bedrocktools::sdk::Packet> createPlayerListAddPacket(
         localEntryFound = localEntryFound || localEntry;
     }
     if (!localEntryFound || entries.empty()) return {};
-    return validateRoundTrip(*packet) ? packet : std::shared_ptr<bedrocktools::sdk::Packet>{};
+    const bool valid = validateRoundTrip(*packet);
+    static std::atomic_bool loggedPL{false};
+    if (!loggedPL.exchange(true)) {
+        bedrockreplay::compat::VersionProfile::get().appendDiagnosticLine(
+            "[PlayerList] slot=" + std::to_string(matchedSlot)
+            + " entries=" + std::to_string(entries.size())
+            + " valid=" + std::to_string(valid));
+    }
+    return valid ? packet : std::shared_ptr<bedrocktools::sdk::Packet>{};
 }
 
 std::optional<std::int32_t> actorGameType(bedrocktools::sdk::Actor& actor) {

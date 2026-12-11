@@ -13,6 +13,8 @@
 #include <bedrocktools/memory/Signatures.hpp>
 #include <bedrocktools/sdk/offsets/Render.hpp>
 #include <bedrocktools/sdk/client/ClientInstance.hpp>
+#include <cstdint>
+#include <cstring>
 #include <string>
 
 namespace bedrocktools::replay {
@@ -214,8 +216,34 @@ bool ReplayVisuals::install() {
     const auto levelRendererPlayerSetupCamera = bedrocktools::memory::resolve(
         bedrocktools::memory::SignatureId::LevelRendererPlayerSetupCamera
     );
-    const auto levelRendererPlayerUpdateCamera = levelRendererPlayerSetupCamera
-        ? levelRendererPlayerSetupCamera + offsets.levelRendererUpdateCameraFromSetupCamera : 0;
+    std::uintptr_t levelRendererPlayerUpdateCamera = 0;
+    if (levelRendererPlayerSetupCamera) {
+        auto looksLikePrologue = [](std::uintptr_t addr) -> bool {
+            if (!bedrocktools::core::rtti::isExecutableAddress(reinterpret_cast<const void*>(addr))) return false;
+            std::uint32_t insn{};
+            std::memcpy(&insn, reinterpret_cast<const void*>(addr), sizeof(insn));
+            const bool isStrDPre = (insn & 0xFFE00FE0u) == 0xFC000FE0u; // STR D?, [SP, #-imm]! (e.g. EE 0F 1A FC)
+            const bool isSubSp = (insn & 0xFF8003FFu) == 0xD10003FFu;
+            const bool isStpPre = (insn & 0xFFC07FFFu) == 0xA9807BFDu;
+            return isStrDPre || isSubSp || isStpPre;
+        };
+        const auto direct = levelRendererPlayerSetupCamera + offsets.levelRendererUpdateCameraFromSetupCamera;
+        if (looksLikePrologue(direct)) {
+            levelRendererPlayerUpdateCamera = direct;
+        } else {
+            for (std::uintptr_t delta = 0x400; delta <= 0xC00; delta += 4) {
+                const auto cand = levelRendererPlayerSetupCamera + delta;
+                if (!bedrocktools::core::rtti::isExecutableAddress(reinterpret_cast<const void*>(cand + 12))) break;
+                std::uint32_t w[4]{};
+                std::memcpy(w, reinterpret_cast<const void*>(cand), sizeof(w));
+                if ((w[0] & 0xFF00FFFFu) == 0xFC000FEEu && (w[1] & 0xFF00FFFFu) == 0x6D0033EDu
+                    && (w[2] & 0xFF00FFFFu) == 0x6D002BEBu && (w[3] & 0xFF00FFFFu) == 0x6D0023E9u) {
+                    levelRendererPlayerUpdateCamera = cand;
+                    break;
+                }
+            }
+        }
+    }
     const auto touchGlyphDraw = bedrocktools::core::rtti::virtualFunction("23TouchGlyphButtonControl", offsets.touchControlDrawSlot);
     const auto touchTapHoldDraw = bedrocktools::core::rtti::virtualFunction("32TouchTapOrHoldGlyphButtonControl", offsets.touchControlDrawSlot);
     const auto touchTextDraw = bedrocktools::core::rtti::virtualFunction("22TouchTextButtonControl", offsets.touchControlDrawSlot);

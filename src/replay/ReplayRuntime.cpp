@@ -108,7 +108,8 @@ constexpr auto DecodedPacketIds = std::to_array<MinecraftPacketIds>({
     MinecraftPacketIds::SetActorLink,
     MinecraftPacketIds::AddActor,
     MinecraftPacketIds::AddItemActor,
-    MinecraftPacketIds::FullChunkData
+    MinecraftPacketIds::FullChunkData,
+    MinecraftPacketIds::SubChunkPacket
 });
 std::array<PacketDispatchFn, DecodedPacketIds.size()> decodedDispatchOriginals{};
 std::array<bedrocktools::hooks::Handle, DecodedPacketIds.size()> decodedDispatchHooks{};
@@ -452,6 +453,17 @@ void decodedDispatchDetour(
     if constexpr (Index < DecodedConfigurationPacketCount) rememberClientNetworkContext(networkIdentifier, networkCallback);
     const bool observe = active.load(std::memory_order_acquire) && packet && shouldObserveClientTraffic();
     const auto id = packet ? static_cast<MinecraftPacketIds>(native::packetId(*packet)) : MinecraftPacketIds::EndId;
+    if (active.load(std::memory_order_acquire) && packet && !native::isReplaySelfDispatch()
+        && (id == MinecraftPacketIds::FullChunkData || id == MinecraftPacketIds::SubChunkPacket)) {
+        const auto replayState = ReplayPlayer::get().state();
+        if (replayState == ReplayPlayer::State::LoadingSnapshot
+            || replayState == ReplayPlayer::State::ResettingSnapshot
+            || replayState == ReplayPlayer::State::Playing
+            || replayState == ReplayPlayer::State::Paused
+            || replayState == ReplayPlayer::State::Finished) {
+            return;
+        }
+    }
     const bool spawn = id == MinecraftPacketIds::AddActor || id == MinecraftPacketIds::AddItemActor;
     bool capturedSpawn = false;
     bool capturedPacket = false;
@@ -822,7 +834,10 @@ bool ReplayRuntime::install() {
         if (!active.load(std::memory_order_acquire)) return;
         static std::atomic_bool loggedFirstTick{false};
         if (!loggedFirstTick.exchange(true)) {
-            bedrockreplay::compat::VersionProfile::get().appendDiagnosticLine("[Trace] First LocalPlayerTick OK");
+            const auto pos = event.player ? event.player->position() : bedrocktools::sdk::Vec3{};
+            bedrockreplay::compat::VersionProfile::get().appendDiagnosticLine(
+                "[Trace] First LocalPlayerTick OK pos=(" + std::to_string(pos.x) + ","
+                + std::to_string(pos.y) + "," + std::to_string(pos.z) + ")");
         }
         if (event.player && !bedrocktools::sdk::Actor::sLayoutCalibrated.load(std::memory_order_acquire)) {
             if (void* liveLvl = lastInitializedLevel.load(std::memory_order_acquire)) {

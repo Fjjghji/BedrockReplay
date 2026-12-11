@@ -298,6 +298,63 @@ void** actorManagerVtable() {
     return cached;
 }
 
+void** loopbackPacketSenderVtable() {
+    static void** cached = []() -> void** {
+        if (auto** vt = vtable("20LoopbackPacketSender")) return vt;
+        // Zero-RTTI structural fallback: match LoopbackPacketSender slot 7/8 or slot 2 in .text
+        // and backtrack through .data.rel.ro to primary vtable (offsetToTop==0, 12 exec slots).
+        struct Sig { const unsigned char* bytes; std::size_t len; std::size_t slot; };
+        static constexpr unsigned char kSlot7[] = {
+            0x08, 0x28, 0x40, 0xB9, 0x1F, 0x05, 0x00, 0x71,
+            0x81, 0x00, 0x00, 0x54, 0x08, 0x10, 0x40, 0xF9, 0x00, 0x81, 0x00, 0x91
+        };
+        static constexpr unsigned char kSlot2[] = {
+            0x08, 0x24, 0x40, 0xF9, 0x1F, 0x01, 0x00, 0xF1,
+            0xE0, 0x07, 0x9F, 0x1A, 0xC0, 0x03, 0x5F, 0xD6
+        };
+        static constexpr Sig kSigs[] = {
+            {kSlot7, sizeof(kSlot7), 7},
+            {kSlot7, sizeof(kSlot7), 8},
+            {kSlot2, sizeof(kSlot2), 2},
+        };
+        for (const auto& sig : kSigs) {
+            for (const auto& seg : image().segments) {
+                if ((seg.flags & PF_X) == 0) continue;
+                const auto* begin = reinterpret_cast<const unsigned char*>(seg.begin);
+                const auto* end = reinterpret_cast<const unsigned char*>(seg.end);
+                const auto* cur = begin;
+                while (cur < end) {
+                    const auto* hit = std::search(cur, end, sig.bytes, sig.bytes + sig.len);
+                    if (hit == end) break;
+                    const auto fnAddr = reinterpret_cast<std::uintptr_t>(hit);
+                    if ((fnAddr & 3U) == 0) {
+                        for (const auto ref : findPointers(fnAddr)) {
+                            const std::size_t slotOff = sig.slot * sizeof(std::uintptr_t);
+                            if (ref < slotOff + 2 * sizeof(std::uintptr_t)) continue;
+                            const auto vtAddr = ref - slotOff;
+                            if (!inReadableRange(vtAddr - 2 * sizeof(std::uintptr_t), 14 * sizeof(std::uintptr_t))) continue;
+                            std::intptr_t offsetToTop{};
+                            std::memcpy(&offsetToTop, reinterpret_cast<const void*>(vtAddr - 2 * sizeof(std::uintptr_t)), sizeof(offsetToTop));
+                            if (offsetToTop != 0) continue;
+                            auto** vt = reinterpret_cast<void**>(vtAddr);
+                            bool ok = true;
+                            for (std::size_t k = 0; k < 12; ++k) {
+                                if (!inExecutable(reinterpret_cast<std::uintptr_t>(vt[k]))) { ok = false; break; }
+                            }
+                            if (ok && !inExecutable(reinterpret_cast<std::uintptr_t>(vt[12]))) {
+                                return vt;
+                            }
+                        }
+                    }
+                    cur = hit + 4;
+                }
+            }
+        }
+        return nullptr;
+    }();
+    return cached;
+}
+
 void* virtualFunction(std::string_view typeName, std::size_t slot) {
     auto** table = vtable(typeName);
     return table ? table[slot] : nullptr;

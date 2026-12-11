@@ -49,6 +49,7 @@ std::shared_ptr<bedrocktools::sdk::Packet> createBlockUpdatePacket(
 std::shared_ptr<bedrocktools::sdk::Packet> createSystemTextPacket(std::string_view message);
 bool deserialize(bedrocktools::sdk::Packet& packet, std::string_view payload);
 void* packetHandler(const bedrocktools::sdk::Packet& packet);
+bool isReplaySelfDispatch();
 bool dispatch(std::shared_ptr<bedrocktools::sdk::Packet>& packet, void* networkIdentifier, void* networkCallback);
 bool dispatchMovement(
     bedrocktools::sdk::Actor& actor,

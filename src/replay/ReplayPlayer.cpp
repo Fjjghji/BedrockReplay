@@ -23,10 +23,13 @@
 #include <bedrocktools/sdk/Memory.hpp>
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cmath>
 #include <cstring>
 #include <new>
 #include <functional>
+#include <sys/mman.h>
+#include <unistd.h>
 
 namespace bedrocktools::sdk { class Block; }
 
@@ -79,35 +82,113 @@ bool isSubChunkPacket(std::int32_t id) {
     return id == static_cast<std::int32_t>(MinecraftPacketIds::SubChunkPacket);
 }
 
+bool isMappedReadable(const void* ptr) {
+    if (!bedrocktools::sdk::Actor::isPlausiblePointer(ptr)) return false;
+    static const std::uintptr_t pageSize = [] {
+        const long p = sysconf(_SC_PAGESIZE);
+        return p > 0 ? static_cast<std::uintptr_t>(p) : std::uintptr_t{4096};
+    }();
+    const auto raw = reinterpret_cast<std::uintptr_t>(ptr) & 0x00FFFFFFFFFFFFFFULL;
+    const auto page = raw & ~(pageSize - 1);
+    return msync(reinterpret_cast<void*>(page), pageSize, MS_ASYNC) == 0;
+}
+
+bool extractAddPlayerPosition(std::string_view payload, float& outX, float& outY, float& outZ) {
+    std::size_t pos = 16; // UUID (16 bytes)
+    if (pos >= payload.size()) return false;
+    auto readUVar = [&]() -> std::optional<std::uint64_t> {
+        std::uint64_t v = 0;
+        for (unsigned s = 0; s < 64 && pos < payload.size(); s += 7) {
+            const auto b = static_cast<std::uint8_t>(payload[pos++]);
+            v |= static_cast<std::uint64_t>(b & 0x7Fu) << s;
+            if ((b & 0x80u) == 0) return v;
+        }
+        return std::nullopt;
+    };
+    const auto nameLen = readUVar();
+    if (!nameLen || *nameLen > 1024 || pos + *nameLen > payload.size()) return false;
+    pos += static_cast<std::size_t>(*nameLen);
+    if (!readUVar()) return false; // runtimeId
+    const auto chatLen = readUVar();
+    if (!chatLen || *chatLen > 1024 || pos + *chatLen > payload.size()) return false;
+    pos += static_cast<std::size_t>(*chatLen);
+    if (pos + 12 > payload.size()) return false;
+    float x{}, y{}, z{};
+    std::memcpy(&x, payload.data() + pos, 4);
+    std::memcpy(&y, payload.data() + pos + 4, 4);
+    std::memcpy(&z, payload.data() + pos + 8, 4);
+    if (!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(z)) return false;
+    outX = x;
+    outY = y;
+    outZ = z;
+    return true;
+}
+
+void dispatchChunkPublisher(int x, int y, int z, std::uint32_t radius, void* networkIdentifier, void* networkCallback) {
+    if (!networkIdentifier || !networkCallback) return;
+    auto packet = native::createPacket(static_cast<int>(MinecraftPacketIds::NetworkChunkPublisherUpdate));
+    if (!packet) return;
+    std::string wire;
+    auto appendUVar = [&](std::uint32_t v) {
+        while (v >= 0x80u) { wire.push_back(static_cast<char>((v & 0x7Fu) | 0x80u)); v >>= 7u; }
+        wire.push_back(static_cast<char>(v));
+    };
+    auto appendVar = [&](std::int32_t v) {
+        appendUVar((static_cast<std::uint32_t>(v) << 1u) ^ static_cast<std::uint32_t>(v >> 31));
+    };
+    appendVar(x);
+    appendVar(y);
+    appendVar(z);
+    appendUVar(radius);
+    const std::uint32_t savedCount = 0;
+    wire.append(reinterpret_cast<const char*>(&savedCount), sizeof(savedCount));
+    if (native::deserialize(*packet, wire)) {
+        native::dispatch(packet, networkIdentifier, networkCallback);
+    }
+}
+
 bool refreshReplayRenderChunks() {
-    if (!bedrocktools::memory::resolve(bedrocktools::memory::SignatureId::RenderLevel)) return false;
     auto* client = ReplayWorldLauncher::get().clientInstance();
-    auto* renderer = client ? client->levelRenderer() : nullptr;
+    if (!isMappedReadable(client)) return false;
+    auto* renderer = client->levelRenderer();
     const auto address = bedrocktools::memory::resolve(
         bedrocktools::memory::SignatureId::RenderChunkCoordinatorSetAllDirty
     );
-    if (!renderer || !address) return false;
+    if (!isMappedReadable(renderer) || !address) return false;
+    auto** rendererVt = *reinterpret_cast<void***>(renderer);
+    if (!isMappedReadable(rendererVt) || !bedrocktools::core::rtti::isExecutableAddress(rendererVt[0])) return false;
+    const auto tableAddr = reinterpret_cast<std::uintptr_t>(renderer)
+        + bedrocktools::sdk::offsets::LevelRenderer::mRenderChunkCoordinators
+        + bedrocktools::sdk::offsets::HashTable::mFirstNode;
+    if (!isMappedReadable(reinterpret_cast<const void*>(tableAddr))) return false;
 
     using SetAllDirtyFn = void (*)(void*, bool, bool);
     const auto setAllDirty = reinterpret_cast<SetAllDirtyFn>(address);
-    void* node = bedrocktools::sdk::field<void*>(
-        renderer,
-        bedrocktools::sdk::offsets::LevelRenderer::mRenderChunkCoordinators
-            + bedrocktools::sdk::offsets::HashTable::mFirstNode
-    );
+    void* node = *reinterpret_cast<void* const*>(tableAddr);
     bool refreshed = false;
     std::size_t visited = 0;
-    while (node && visited++ < bedrocktools::sdk::offsets::RenderChunkCoordinator::MaxNodes) {
+    while (isMappedReadable(node) && visited++ < bedrocktools::sdk::offsets::RenderChunkCoordinator::MaxNodes) {
         void* next = bedrocktools::sdk::field<void*>(node, bedrocktools::sdk::offsets::HashNode::mNext);
+        const auto dimId = bedrocktools::sdk::field<std::int32_t>(node, 0x10);
         void* coordinator = bedrocktools::sdk::field<void*>(
             node,
             bedrocktools::sdk::offsets::HashNode::mValuePointer
         );
-        if (coordinator) {
+        void* controlBlock = bedrocktools::sdk::field<void*>(
+            node,
+            bedrocktools::sdk::offsets::HashNode::mValuePointer + sizeof(void*)
+        );
+        if (dimId >= -2 && dimId <= 4 && isMappedReadable(coordinator) && isMappedReadable(controlBlock)) {
             setAllDirty(coordinator, true, false);
             refreshed = true;
         }
         node = next;
+    }
+    static std::atomic_bool loggedRefresh{false};
+    if (!loggedRefresh.exchange(true)) {
+        bedrockreplay::compat::VersionProfile::get().appendDiagnosticLine(
+            "[Trace] Play: refreshRenderChunks=" + std::to_string(refreshed)
+            + " visited=" + std::to_string(visited));
     }
     return refreshed;
 }
@@ -330,6 +411,16 @@ bool ReplayPlayer::open(const std::filesystem::path& path, ReplayArchiveData rep
         return false;
     }
 
+    if (replay.context.x == 0.0f && replay.context.y == 0.0f && replay.context.z == 0.0f
+        && !replay.localPlayerPayload.empty()) {
+        float px{}, py{}, pz{};
+        if (extractAddPlayerPosition(replay.localPlayerPayload, px, py, pz)
+            && (px != 0.0f || py != 0.0f || pz != 0.0f)) {
+            replay.context.x = px;
+            replay.context.y = py;
+            replay.context.z = pz;
+        }
+    }
     if (!ReplayWorldSettings::get().setDefaultSpawn(replay.context.x, replay.context.y, replay.context.z)) {
         std::scoped_lock lock(mMutex);
         mStatus = "Некорректные координаты игрока в повторе";
@@ -611,6 +702,15 @@ bool ReplayPlayer::dispatchPacketLocked(const SerializedPacket& serialized) {
     auto packet = native::createPacket(serialized.id);
     if (!packet || !native::deserialize(*packet, serialized.payload)) return false;
     if (!content::prepareReplayPacket(*packet)) return false;
+    if (packetId == MinecraftPacketIds::FullChunkData) {
+        auto& dim = bedrocktools::sdk::field<std::int32_t>(
+            packet.get(), bedrocktools::sdk::offsets::LevelChunkPacket::mDimensionId);
+        if (dim == 1 || dim == 2) dim = 0;
+    } else if (packetId == MinecraftPacketIds::SubChunkPacket) {
+        auto& dim = bedrocktools::sdk::field<std::int32_t>(
+            packet.get(), bedrocktools::sdk::offsets::SubChunkPacket::mDimensionType);
+        if (dim == 1 || dim == 2) dim = 0;
+    }
 
     if (packetId == MinecraftPacketIds::AddPlayer
         && native::addPlayerRuntimeId(*packet) == ReplayRecordedPlayerRuntimeId
@@ -640,16 +740,31 @@ const SerializedPacket* ReplayPlayer::configurationPacketLocked(std::int32_t id)
 
 void ReplayPlayer::placeCameraLocked(bedrocktools::sdk::Player* player) {
     if (!player) return;
+    const bedrocktools::sdk::Vec3 position{mReplay.context.x, mReplay.context.y, mReplay.context.z};
+    const bedrocktools::sdk::Vec2 rotationValue{mReplay.context.pitch, mReplay.context.yaw};
     if (auto* state = player->stateVectorComponent()) {
-        const bedrocktools::sdk::Vec3 position{mReplay.context.x, mReplay.context.y, mReplay.context.z};
         bedrocktools::sdk::field<bedrocktools::sdk::Vec3>(state, bedrocktools::sdk::offsets::StateVectorComponent::mPos) = position;
         bedrocktools::sdk::field<bedrocktools::sdk::Vec3>(state, bedrocktools::sdk::offsets::StateVectorComponent::mPosPrev) = position;
         bedrocktools::sdk::field<bedrocktools::sdk::Vec3>(state, bedrocktools::sdk::offsets::StateVectorComponent::mPosDelta) = {};
     }
     if (auto* rotation = player->rotationComponent()) {
-        const bedrocktools::sdk::Vec2 value{mReplay.context.pitch, mReplay.context.yaw};
-        bedrocktools::sdk::field<bedrocktools::sdk::Vec2>(rotation, bedrocktools::sdk::offsets::ActorRotationComponent::mRot) = value;
-        bedrocktools::sdk::field<bedrocktools::sdk::Vec2>(rotation, bedrocktools::sdk::offsets::ActorRotationComponent::mRotPrev) = value;
+        bedrocktools::sdk::field<bedrocktools::sdk::Vec2>(rotation, bedrocktools::sdk::offsets::ActorRotationComponent::mRot) = rotationValue;
+        bedrocktools::sdk::field<bedrocktools::sdk::Vec2>(rotation, bedrocktools::sdk::offsets::ActorRotationComponent::mRotPrev) = rotationValue;
+    }
+    if (player->hasValidEntityContext()) {
+        auto* context = reinterpret_cast<EntityContext*>(player->entityContext());
+        if (auto* renderPosition = context->tryGetComponent<RenderPositionComponent>()) {
+            renderPosition->mValue = position;
+        }
+        if (auto* renderRotation = context->tryGetComponent<RenderRotationComponent>()) {
+            renderRotation->mRot = rotationValue;
+        }
+        if (auto* interpolator = context->tryGetComponent<MovementInterpolatorComponent>()) {
+            interpolator->mPos = position;
+            interpolator->mRot = rotationValue;
+            interpolator->mPositionSteps = 0;
+            interpolator->mRotationSteps = 0;
+        }
     }
 }
 
@@ -718,12 +833,8 @@ bool ReplayPlayer::applyMovementLocked(bedrocktools::sdk::Player* player, std::s
                 position.y - previousPosition.y,
                 position.z - previousPosition.z
             };
-            auto* aabbShape = bedrocktools::sdk::field<void*>(
-                target,
-                bedrocktools::sdk::Actor::shifted(bedrocktools::sdk::offsets::Actor::mStateVectorComponent)
-                    + bedrocktools::sdk::offsets::BuiltInActorComponents::mAABBShapeComponent
-            );
-            if (bedrocktools::sdk::Actor::isPlausiblePointer(aabbShape)) {
+            auto* aabbShape = target->aabbShapeComponent();
+            if (aabbShape) {
                 auto& bounds = bedrocktools::sdk::field<bedrocktools::sdk::AABB>(
                     aabbShape,
                     bedrocktools::sdk::offsets::AABBShapeComponent::mAABB
@@ -828,6 +939,23 @@ bool ReplayPlayer::loadSnapshotLocked(bedrocktools::sdk::Player* player) {
     }
 
     if (!mSnapshotLevelChunksDispatched) {
+        if (mSnapshotPacketIndex == 0) {
+            placeCameraLocked(player);
+            dispatchChunkPublisher(
+                static_cast<int>(std::floor(mReplay.context.x)),
+                static_cast<int>(std::floor(mReplay.context.y)),
+                static_cast<int>(std::floor(mReplay.context.z)),
+                256u,
+                mNetworkIdentifier,
+                mNetworkCallback
+            );
+            const auto actual = player->position();
+            bedrockreplay::compat::VersionProfile::get().appendDiagnosticLine(
+                "[Trace] Play: placeCamera ctx=(" + std::to_string(mReplay.context.x) + ","
+                + std::to_string(mReplay.context.y) + "," + std::to_string(mReplay.context.z)
+                + ") actual=(" + std::to_string(actual.x) + ","
+                + std::to_string(actual.y) + "," + std::to_string(actual.z) + ")");
+        }
         while (mSnapshotPacketIndex < mReplay.snapshotPackets.size()) {
             const auto& packet = mReplay.snapshotPackets[mSnapshotPacketIndex++];
             if (!isLevelChunkPacket(packet.id)) continue;
@@ -835,6 +963,11 @@ bool ReplayPlayer::loadSnapshotLocked(bedrocktools::sdk::Player* player) {
             if (!decoded || !native::deserialize(*decoded, packet.payload)) {
                 setFailedLocked("Не удалось декодировать снимок чанка");
                 return false;
+            }
+            {
+                auto& dim = bedrocktools::sdk::field<std::int32_t>(
+                    decoded.get(), bedrocktools::sdk::offsets::LevelChunkPacket::mDimensionId);
+                if (dim == 1 || dim == 2) dim = 0;
             }
             const auto position = native::levelChunkPosition(*decoded);
             if (!position || !native::dispatch(decoded, mNetworkIdentifier, mNetworkCallback)) {
@@ -857,6 +990,19 @@ bool ReplayPlayer::loadSnapshotLocked(bedrocktools::sdk::Player* player) {
         if (mSnapshotChunkColumns.empty() && canQueryChunkSource) {
             setFailedLocked("В снимке повтора нет чанков");
             return false;
+        }
+        {
+            std::size_t fullChunks = 0, subChunks = 0;
+            for (const auto& p : mReplay.snapshotPackets) {
+                if (isLevelChunkPacket(p.id)) ++fullChunks;
+                else if (isSubChunkPacket(p.id)) ++subChunks;
+            }
+            bedrockreplay::compat::VersionProfile::get().appendDiagnosticLine(
+                "[Trace] Play: snapshotPackets=" + std::to_string(mReplay.snapshotPackets.size())
+                + " fullChunks=" + std::to_string(fullChunks)
+                + " subChunks=" + std::to_string(subChunks)
+                + " columns=" + std::to_string(mSnapshotChunkColumns.size())
+                + " canQuery=" + std::to_string(canQueryChunkSource));
         }
         mSnapshotLevelChunksDispatched = true;
         mSnapshotChunkWaitTicks = 0;
@@ -1028,22 +1174,29 @@ bool ReplayPlayer::resetSnapshotLocked(bedrocktools::sdk::Player* player) {
     }
 
     if (mSnapshotResetPhase == SnapshotResetPhase::WaitingForSubChunks) {
-        if (++mSnapshotResetWaitTicks < 2) return true;
-        auto* dimension = player->dimension();
-        auto* region = dimension ? dimension->blockSource() : nullptr;
-        auto* source = region ? region->chunkSource() : nullptr;
-        if (!source) {
-            setFailedLocked("Источник рельефа повтора недоступен");
-            return false;
-        }
-        for (const auto position : mSnapshotChunkColumns) {
-            if (!source->existingChunk(position)) {
-                if (mSnapshotResetWaitTicks >= 1200) {
-                    setFailedLocked("Превышено время сброса рельефа");
-                    return false;
-                }
-                return true;
+        ++mSnapshotResetWaitTicks;
+        const bool canQueryChunkSource = bedrocktools::memory::resolve(
+            bedrocktools::memory::SignatureId::LevelChunkSerializeBiomes) != 0;
+        if (canQueryChunkSource) {
+            if (mSnapshotResetWaitTicks < 2) return true;
+            auto* dimension = player->dimension();
+            auto* region = dimension ? dimension->blockSource() : nullptr;
+            auto* source = region ? region->chunkSource() : nullptr;
+            if (!source) {
+                setFailedLocked("Источник рельефа повтора недоступен");
+                return false;
             }
+            for (const auto position : mSnapshotChunkColumns) {
+                if (!source->existingChunk(position)) {
+                    if (mSnapshotResetWaitTicks >= 1200) {
+                        setFailedLocked("Превышено время сброса рельефа");
+                        return false;
+                    }
+                    return true;
+                }
+            }
+        } else if (mSnapshotResetWaitTicks < 12) {
+            return true;
         }
         mSnapshotResetPhase = SnapshotResetPhase::ApplyingSubChunks;
         return true;
@@ -1351,7 +1504,14 @@ void ReplayPlayer::tick(bedrocktools::sdk::Player* player) {
         }
 
         if (mSceneWarmupTicks > 0) {
-            if (mState == State::ResettingSnapshot
+            if (mState == State::LoadingSnapshot) {
+                if (mSceneWarmupTicks == mSceneWarmupTotalTicks || mSceneWarmupTicks == 1) {
+                    placeCameraLocked(player);
+                }
+                if (mSceneWarmupTicks == 90 || mSceneWarmupTicks == 30 || mSceneWarmupTicks == 1) {
+                    mRenderRefreshPending = true;
+                }
+            } else if (mState == State::ResettingSnapshot
                 && (mSceneWarmupTicks == InteractiveSceneWarmupTicks / 2 || mSceneWarmupTicks == 1)) {
                 mRenderRefreshPending = true;
             }
@@ -1499,11 +1659,7 @@ bool ReplayPlayer::beginRenderInterpolation() {
         auto* actorRotation = actor->rotationComponent();
         auto* context = reinterpret_cast<EntityContext*>(actor->entityContext());
         if (!stateVector || !actorRotation || !context) continue;
-        auto* aabbShape = bedrocktools::sdk::field<void*>(
-            actor,
-            bedrocktools::sdk::offsets::Actor::mStateVectorComponent
-                + bedrocktools::sdk::offsets::BuiltInActorComponents::mAABBShapeComponent
-        );
+        auto* aabbShape = actor->aabbShapeComponent();
         auto* renderPosition = context->tryGetComponent<RenderPositionComponent>();
         auto* movementInterpolator = context->tryGetComponent<MovementInterpolatorComponent>();
         auto* renderRotation = context->tryGetComponent<RenderRotationComponent>();
@@ -1617,9 +1773,7 @@ void ReplayPlayer::endRenderInterpolation() {
             bedrocktools::sdk::field<bedrocktools::sdk::Vec3>(state->stateVector, bedrocktools::sdk::offsets::StateVectorComponent::mPosPrev) = state->statePreviousPosition;
             bedrocktools::sdk::field<bedrocktools::sdk::Vec3>(state->stateVector, bedrocktools::sdk::offsets::StateVectorComponent::mPosDelta) = state->statePositionDelta;
         }
-        auto* aabbShape = bedrocktools::sdk::field<void*>(actor,
-            bedrocktools::sdk::offsets::Actor::mStateVectorComponent
-                + bedrocktools::sdk::offsets::BuiltInActorComponents::mAABBShapeComponent);
+        auto* aabbShape = actor->aabbShapeComponent();
         if (state->aabbShape && aabbShape == state->aabbShape) {
             bedrocktools::sdk::field<bedrocktools::sdk::AABB>(aabbShape,
                 bedrocktools::sdk::offsets::AABBShapeComponent::mAABB) = state->aabb;

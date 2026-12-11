@@ -3,6 +3,7 @@
 #include <bedrocktools/sdk/Memory.hpp>
 #include <bedrocktools/sdk/Offsets.hpp>
 #include <bedrocktools/sdk/Types.hpp>
+#include <bedrocktools/sdk/input/MoveInput.hpp>
 #include <bedrocktools/sdk/world/Dimension.hpp>
 #include <bedrocktools/sdk/world/Level.hpp>
 #include <atomic>
@@ -50,12 +51,35 @@ public:
         return untagged >= 0x10000000ULL && untagged < 0x0001000000000000ULL && (untagged & 7ULL) == 0;
     }
 
+    bool hasValidEntityContext() const {
+        const auto base = reinterpret_cast<std::uintptr_t>(this) + offsets::Actor::mEntityContext;
+        const void* reg = *reinterpret_cast<const void* const*>(base);
+        const void* enttReg = *reinterpret_cast<const void* const*>(base + sizeof(void*));
+        return isPlausiblePointer(reg) && isPlausiblePointer(enttReg);
+    }
+
     void* stateVectorComponent() const {
+        if (hasValidEntityContext()) {
+            auto* ctx = reinterpret_cast<EntityContext*>(const_cast<Actor*>(this)->entityContext());
+            if (auto* comp = ctx->tryGetComponent<::StateVectorComponent>()) return comp;
+        }
         auto* p = field<void*>(this, shifted(offsets::Actor::mStateVectorComponent));
         return isPlausiblePointer(p) ? p : nullptr;
     }
     void* rotationComponent() const {
+        if (hasValidEntityContext()) {
+            auto* ctx = reinterpret_cast<EntityContext*>(const_cast<Actor*>(this)->entityContext());
+            if (auto* comp = ctx->tryGetComponent<::ActorRotationComponent>()) return comp;
+        }
         auto* p = field<void*>(this, shifted(offsets::Actor::mActorRotationComponent));
+        return isPlausiblePointer(p) ? p : nullptr;
+    }
+    void* aabbShapeComponent() const {
+        if (hasValidEntityContext()) {
+            auto* ctx = reinterpret_cast<EntityContext*>(const_cast<Actor*>(this)->entityContext());
+            if (auto* comp = ctx->tryGetComponent<::AABBShapeComponent>()) return comp;
+        }
+        auto* p = field<void*>(this, shifted(offsets::Actor::mStateVectorComponent) + offsets::BuiltInActorComponents::mAABBShapeComponent);
         return isPlausiblePointer(p) ? p : nullptr;
     }
     Level* level() const {
@@ -80,8 +104,8 @@ public:
     }
 
     AABB bounds() const {
-        auto* component = field<void*>(this, shifted(offsets::Actor::mStateVectorComponent) + offsets::BuiltInActorComponents::mAABBShapeComponent);
-        if (!isPlausiblePointer(component)) return {};
+        auto* component = aabbShapeComponent();
+        if (!component) return {};
         return field<AABB>(component, offsets::AABBShapeComponent::mAABB);
     }
 

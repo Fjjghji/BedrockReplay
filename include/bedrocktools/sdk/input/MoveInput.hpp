@@ -119,6 +119,31 @@ struct entt_traits<EntityId> : basic_entt_traits<EntityIdTraits> {
 
 class EntityRegistry;
 
+struct StateVectorComponent {
+    bedrocktools::sdk::Vec3 mPos;
+    bedrocktools::sdk::Vec3 mPosPrev;
+    bedrocktools::sdk::Vec3 mPosDelta;
+};
+
+struct ActorRotationComponent {
+    bedrocktools::sdk::Vec2 mRot;
+    bedrocktools::sdk::Vec2 mRotPrev;
+};
+
+struct AABBShapeComponent {
+    bedrocktools::sdk::AABB mAABB;
+    bedrocktools::sdk::Vec2 mDim;
+};
+
+static_assert(sizeof(StateVectorComponent) == 0x24);
+static_assert(offsetof(StateVectorComponent, mPos) == 0x0);
+static_assert(offsetof(StateVectorComponent, mPosPrev) == 0xC);
+static_assert(offsetof(StateVectorComponent, mPosDelta) == 0x18);
+static_assert(sizeof(ActorRotationComponent) == 0x10);
+static_assert(offsetof(ActorRotationComponent, mRot) == 0x0);
+static_assert(offsetof(ActorRotationComponent, mRotPrev) == 0x8);
+static_assert(offsetof(AABBShapeComponent, mAABB) == 0x0);
+
 class EntityContext {
 public:
     entt::basic_registry<EntityId>& getRegistry() {
