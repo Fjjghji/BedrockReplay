@@ -1,5 +1,6 @@
 #include "ReplayWorldLauncher.hpp"
 
+#include "ReplayRuntime.hpp"
 #include "ReplayWorldSettings.hpp"
 #include "core/Runtime.hpp"
 #include "core/memory/Rtti.hpp"
@@ -13,6 +14,7 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
@@ -24,13 +26,12 @@
 namespace bedrocktools::replay {
 namespace {
 
-struct alignas(8) ContentIdentityStorage {
-    std::array<std::byte, 0x18> bytes{};
+struct alignas(16) ContentIdentityStorage {
+    std::array<std::byte, 0x40> bytes{};
 };
 
-struct AsyncVoidStorage {
-    void* first{};
-    void* second{};
+struct alignas(16) AsyncVoidStorage {
+    std::array<std::byte, 0x40> bytes{};
     AsyncVoidStorage() = default;
     AsyncVoidStorage(const AsyncVoidStorage&) = delete;
     AsyncVoidStorage& operator=(const AsyncVoidStorage&) = delete;
@@ -278,8 +279,29 @@ bool ReplayWorldLauncher::launch() {
         mStatus = "Не найдена StartLocalServerAsync в vtable MinecraftGame (MC " + mcVer + ")";
         return false;
     }
+    ReplayRuntime::rearmCrashLogger();
     bedrockreplay::compat::VersionProfile::get().appendDiagnosticLine(
         "[Trace] Launch: slot=" + std::to_string(resolvedSlot) + " score=" + std::to_string(resolvedScore));
+    {
+        // Dump candidate MinecraftGame vtable slots around 243..251 (first 32 bytes each) for exact verification
+        void** vt = *reinterpret_cast<void***>(game);
+        const auto libBase = bedrocktools::core::rtti::libraryBase();
+        for (int s = 243; s <= 251; ++s) {
+            if (!vt || !bedrocktools::core::rtti::isExecutableAddress(vt[s])) continue;
+            const auto fnAddr = reinterpret_cast<std::uintptr_t>(vt[s]);
+            const auto rva = (libBase && fnAddr >= libBase) ? (fnAddr - libBase) : fnAddr;
+            char line[256];
+            const auto* bytes = reinterpret_cast<const unsigned char*>(fnAddr);
+            std::snprintf(
+                line, sizeof(line),
+                "[MGvt] s=%d rva=0x%llx b=%02X%02X%02X%02X %02X%02X%02X%02X %02X%02X%02X%02X %02X%02X%02X%02X %02X%02X%02X%02X %02X%02X%02X%02X",
+                s, static_cast<unsigned long long>(rva),
+                bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7],
+                bytes[8], bytes[9], bytes[10], bytes[11], bytes[12], bytes[13], bytes[14], bytes[15],
+                bytes[16], bytes[17], bytes[18], bytes[19], bytes[20], bytes[21], bytes[22], bytes[23]);
+            bedrockreplay::compat::VersionProfile::get().appendDiagnosticLine(line);
+        }
+    }
     using CanStartFn = bool(*)(void*);
     if (!reinterpret_cast<CanStartFn>(canStartAddress)(game)) {
         mStatus = "Minecraft ещё не готов к запуску мира повтора";
@@ -292,7 +314,7 @@ bool ReplayWorldLauncher::launch() {
     mOrphanCleanupPending = true;
     const std::string levelName = "Повтор";
     ContentIdentityStorage contentIdentity;
-    void* launchContext = nullptr;
+    alignas(16) std::array<void*, 8> launchContext{};
     using StartFn = AsyncVoidStorage(*)(void*, const std::string&, const std::string&, const ContentIdentityStorage&, const void*, void**, int);
     [[maybe_unused]] auto result = reinterpret_cast<StartFn>(startAddress)(
         game,
@@ -300,7 +322,7 @@ bool ReplayWorldLauncher::launch() {
         levelName,
         contentIdentity,
         settings,
-        &launchContext,
+        launchContext.data(),
         0
     );
     bedrockreplay::compat::VersionProfile::get().appendDiagnosticLine("[Trace] Launch: StartFn OK");

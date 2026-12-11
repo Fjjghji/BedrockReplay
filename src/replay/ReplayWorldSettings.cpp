@@ -4,6 +4,7 @@
 #include <bedrocktools/memory/Signatures.hpp>
 
 #include <cmath>
+#include <cstdint>
 #include <cstring>
 #include <limits>
 
@@ -28,19 +29,37 @@ ReplayWorldSettings::~ReplayWorldSettings() {
 
 void ReplayWorldSettings::configureReplayWorldLocked() {
     const auto offsets = bedrockreplay::compat::VersionProfile::get().offsets();
+    const auto readU64 = [this](std::size_t offset) -> std::uint64_t {
+        std::uint64_t v{};
+        if (offset + sizeof(v) <= mStorage.size()) std::memcpy(&v, mStorage.data() + offset, sizeof(v));
+        return v;
+    };
+    const auto looksLikePtr = [](std::uint64_t v) {
+        const auto u = v & 0x00FFFFFFFFFFFFFFULL;
+        return u >= 0x10000000ULL && u < 0x0001000000000000ULL;
+    };
     const auto writeField = [this](std::size_t offset, const auto& value) {
         if (offset + sizeof(value) <= mStorage.size()) {
             std::memcpy(mStorage.data() + offset, &value, sizeof(value));
         }
     };
-    writeField(offsets.levelSettingsGameType, SpectatorGameType);
-    writeField(offsets.levelSettingsForceGameType, true);
-    writeField(offsets.levelSettingsGeneratorType, VoidGeneratorType);
-    writeField(offsets.levelSettingsAchievementsDisabled, true);
-    writeField(offsets.levelSettingsTime, mInitialTime);
-    writeField(offsets.levelSettingsCheatsEnabled, true);
-    writeField(offsets.levelSettingsCommandsEnabled, true);
-    if (mHasDefaultSpawn && offsets.levelSettingsDefaultSpawn + sizeof(mDefaultSpawn) <= mStorage.size()) {
+    if (!looksLikePtr(readU64(offsets.levelSettingsGameType))) {
+        writeField(offsets.levelSettingsGameType, SpectatorGameType);
+        writeField(offsets.levelSettingsForceGameType, true);
+        writeField(offsets.levelSettingsGeneratorType, VoidGeneratorType);
+    }
+    if (!looksLikePtr(readU64(offsets.levelSettingsAchievementsDisabled))) {
+        writeField(offsets.levelSettingsAchievementsDisabled, true);
+    }
+    if (!looksLikePtr(readU64(offsets.levelSettingsTime))) {
+        writeField(offsets.levelSettingsTime, mInitialTime);
+    }
+    if (!looksLikePtr(readU64(offsets.levelSettingsCheatsEnabled))) {
+        writeField(offsets.levelSettingsCheatsEnabled, true);
+        writeField(offsets.levelSettingsCommandsEnabled, true);
+    }
+    if (mHasDefaultSpawn && offsets.levelSettingsDefaultSpawn + sizeof(mDefaultSpawn) <= mStorage.size()
+        && !looksLikePtr(readU64(offsets.levelSettingsDefaultSpawn))) {
         std::memcpy(mStorage.data() + offsets.levelSettingsDefaultSpawn, mDefaultSpawn.data(), sizeof(mDefaultSpawn));
     }
 }

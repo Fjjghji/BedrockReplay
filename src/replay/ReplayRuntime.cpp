@@ -749,8 +749,9 @@ void replayCrashHandler(int sig, siginfo_t* info, void* ucontextPtr) {
     raise(sig);
 }
 
-void installCrashLogger() {
-    if (gCrashHandlerInstalled.exchange(true)) return;
+void installCrashLogger(bool force = false) {
+    if (!force && gCrashHandlerInstalled.exchange(true)) return;
+    gCrashHandlerInstalled.store(true);
     const auto logPath = (bedrocktools::core::Runtime::get().configDirectory() / "bedrockreplay.log").string();
     std::snprintf(gCrashLogPath, sizeof(gCrashLogPath), "%s", logPath.c_str());
     struct sigaction sa{};
@@ -762,6 +763,10 @@ void installCrashLogger() {
     sigaction(SIGABRT, &sa, &gPrevSigabrt);
 }
 
+}
+
+void ReplayRuntime::rearmCrashLogger() {
+    installCrashLogger(true);
 }
 
 ReplayRuntime& ReplayRuntime::get() {
