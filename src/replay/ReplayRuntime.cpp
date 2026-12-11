@@ -280,6 +280,11 @@ void packetSentDetour(
     const bedrocktools::sdk::Packet* packet,
     std::uint32_t size
 ) {
+    if (active.load(std::memory_order_acquire) && packet && !sendToServerHook && trackerType(self) == 1) {
+        if (native::packetId(*packet) == static_cast<int>(MinecraftPacketIds::CommandRequest)) {
+            handleReplayCommand(*packet);
+        }
+    }
     if (active.load(std::memory_order_acquire) && packet && shouldObserveClientTraffic() && trackerType(self) == 1
         && packet != directLocalEquipmentPacket
         && (!usesDecodedCapture(*packet) || (!sendToServerHook && isLocalPlayerEquipmentPacket(*packet)))) {

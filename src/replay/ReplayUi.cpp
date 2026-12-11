@@ -2560,8 +2560,9 @@ void ReplayUi::frame() {
         return;
     }
 
+    const bool inWorldRecorder = !replay && !browserVisible() && ReplayRecorder::get().hasActivePlayer();
     if (recording) captureReplayPreview(width, height);
-    if (!browserVisible() && !replay) {
+    if (!browserVisible() && !replay && !inWorldRecorder) {
         mRenderReady.store(false, std::memory_order_release);
         return;
     }
@@ -2577,7 +2578,65 @@ void ReplayUi::frame() {
     drainInput();
     ImGui::NewFrame();
     if (browserVisible()) drawBrowser();
-    drawReplayControls();
+    if (replay) {
+        drawReplayControls();
+    } else if (inWorldRecorder) {
+        auto& rec = ReplayRecorder::get();
+        const auto recState = rec.state();
+        const float scale = std::clamp(std::min(static_cast<float>(width) / 1280.0f, static_cast<float>(height) / 720.0f), 0.75f, 1.35f);
+        ImGui::SetNextWindowPos(ImVec2(14.0f * scale, 14.0f * scale), ImGuiCond_FirstUseEver);
+        ImGui::SetNextWindowBgAlpha(0.88f);
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(8.0f * scale, 6.0f * scale));
+        ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(6.0f * scale, 4.0f * scale));
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 2.0f);
+        ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0.11f, 0.12f, 0.13f, 0.90f));
+        ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(0.28f, 0.30f, 0.32f, 1.0f));
+        constexpr ImGuiWindowFlags pillFlags = ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize
+            | ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings
+            | ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoNav;
+        if (ImGui::Begin("##ReplayRecordPill", nullptr, pillFlags)) {
+            const float btnH = 30.0f * scale;
+            if (recState == ReplayRecorder::State::Idle) {
+                ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.22f, 0.52f, 0.19f, 1.0f));
+                ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.27f, 0.62f, 0.23f, 1.0f));
+                ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImVec4(0.18f, 0.44f, 0.15f, 1.0f));
+                if (ImGui::Button("Запись", ImVec2(0.0f, btnH))) rec.start();
+                ImGui::PopStyleColor(3);
+            } else {
+                const auto sec = rec.recordedTicks() / 20;
+                char timerBuf[32];
+                std::snprintf(timerBuf, sizeof(timerBuf), "REC %02llu:%02llu",
+                    static_cast<unsigned long long>(sec / 60),
+                    static_cast<unsigned long long>(sec % 60));
+                ImGui::TextColored(
+                    recState == ReplayRecorder::State::Paused ? ImVec4(0.95f, 0.78f, 0.25f, 1.0f) : ImVec4(0.95f, 0.28f, 0.26f, 1.0f),
+                    "%s", timerBuf);
+                ImGui::SameLine();
+                if (recState == ReplayRecorder::State::Paused) {
+                    if (ImGui::Button("Продолж.", ImVec2(0.0f, btnH))) rec.start();
+                } else {
+                    if (ImGui::Button("Пауза", ImVec2(0.0f, btnH))) rec.pause();
+                }
+                ImGui::SameLine();
+                ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.68f, 0.18f, 0.18f, 1.0f));
+                ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.78f, 0.22f, 0.22f, 1.0f));
+                ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImVec4(0.56f, 0.14f, 0.14f, 1.0f));
+                if (ImGui::Button("Стоп", ImVec2(0.0f, btnH))) rec.stop();
+                ImGui::PopStyleColor(3);
+            }
+            const auto p = ImGui::GetWindowPos();
+            const auto s = ImGui::GetWindowSize();
+            std::scoped_lock lock(mMutex);
+            mAdvancedControlRects.clear();
+            mControlMinX = p.x;
+            mControlMinY = p.y;
+            mControlMaxX = p.x + s.x;
+            mControlMaxY = p.y + s.y;
+        }
+        ImGui::End();
+        ImGui::PopStyleColor(2);
+        ImGui::PopStyleVar(3);
+    }
     ImGui::Render();
     ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
     mLastRenderedAtMs.store(monotonicMilliseconds(), std::memory_order_release);
@@ -2605,7 +2664,31 @@ bool ReplayUi::onTouch(const pl::input::TouchEvent& event) {
     const bool browser = browserVisible();
     const bool replay = activeReplayState(ReplayPlayer::get().state());
     const bool exporting = ReplayExporter::get().active();
-    if ((!browser && !replay && !exporting) || (!exporting && !recentlyRendered())) return false;
+    const bool inWorldRecorder = !replay && !browser && !exporting && ReplayRecorder::get().hasActivePlayer();
+    if ((!browser && !replay && !exporting && !inWorldRecorder) || (!exporting && !recentlyRendered())) return false;
+    if (inWorldRecorder) {
+        const bool inside = pointInsideControls(event.x, event.y);
+        std::scoped_lock lock(mMutex);
+        bool capture = false;
+        if (event.action == ActionDown && inside) {
+            if (mReplayUiPointer < 0) {
+                mReplayUiPointer = event.pointerId;
+                capture = true;
+            }
+        } else if (event.pointerId == mReplayUiPointer) {
+            capture = true;
+            if (event.action == ActionUp || event.action == ActionCancel) mReplayUiPointer = -1;
+        }
+        if (!capture) return false;
+        PendingInput pending;
+        pending.type = PendingInput::Type::Touch;
+        pending.a = event.action;
+        pending.b = event.pointerId;
+        pending.x = event.x;
+        pending.y = event.y;
+        mPendingInput.emplace_back(std::move(pending));
+        return true;
+    }
     if (replay && !browser && !exporting && !mModalVisible.load(std::memory_order_acquire)
         && onAdvancedTouch(event)) return true;
     if (exporting) {
