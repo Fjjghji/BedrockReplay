@@ -864,6 +864,7 @@ bool ReplayRecorder::beginRecordingLocked(bedrocktools::sdk::Player& player) {
     const auto sourceUniqueId = native::actorUniqueId(player);
     const auto sourceRuntimeId = native::actorRuntimeId(player);
     auto recordedPlayer = native::tryCreateAddActorPacket(player);
+    bedrockreplay::compat::VersionProfile::get().appendDiagnosticLine("[Trace] Rec 4b: addPlayer OK");
     const auto sourcePlayerUuid = recordedPlayer
         ? native::addPlayerUuid(*recordedPlayer)
         : std::optional<native::UuidBytes>{};
@@ -883,6 +884,7 @@ bool ReplayRecorder::beginRecordingLocked(bedrocktools::sdk::Player& player) {
     mSourceLocalUniqueId = sourceUniqueId;
     mSourceLocalRuntimeId = sourceRuntimeId;
     mRecordedLocalRuntimeId = ReplayRecordedPlayerRuntimeId;
+    bedrockreplay::compat::VersionProfile::get().appendDiagnosticLine("[Trace] Rec 4c: playerList");
     if (auto playerList = native::createPlayerListAddPacket(
             *level,
             *sourcePlayerUuid,

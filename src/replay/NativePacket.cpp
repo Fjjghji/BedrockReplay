@@ -896,8 +896,30 @@ std::uint64_t actorRuntimeId(bedrocktools::sdk::Actor& actor) {
 
 std::vector<bedrocktools::sdk::Actor*> runtimeActors(bedrocktools::sdk::Level& level) {
     const auto address = bedrocktools::memory::resolve(bedrocktools::memory::SignatureId::ActorManagerList);
-    auto* manager = level.actorManager();
-    if (!address || !manager) return {};
+    if (!address) return {};
+    void* manager = nullptr;
+    if (auto** expectedVt = bedrocktools::core::rtti::vtable("12ActorManager")) {
+        const auto lvlBase = reinterpret_cast<std::uintptr_t>(&level);
+        for (std::size_t off = 0x380; off <= 0x680; off += sizeof(void*)) {
+            void* cand = *reinterpret_cast<void* const*>(lvlBase + off);
+            if (!bedrocktools::sdk::Actor::isPlausiblePointer(cand)) continue;
+            if (*reinterpret_cast<void***>(cand) == expectedVt) {
+                manager = cand;
+                break;
+            }
+        }
+    }
+    if (!manager) {
+        void* cand = level.actorManager();
+        if (bedrocktools::sdk::Actor::isPlausiblePointer(cand)) {
+            void** vt = *reinterpret_cast<void***>(cand);
+            if (bedrocktools::sdk::Actor::isPlausiblePointer(vt)
+                && bedrocktools::core::rtti::isExecutableAddress(vt[0])) {
+                manager = cand;
+            }
+        }
+    }
+    if (!manager) return {};
     using Fn = std::vector<void*> (*)(void*);
     try {
         auto raw = reinterpret_cast<Fn>(address)(manager);
