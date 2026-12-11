@@ -14,11 +14,14 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cmath>
 #include <cstddef>
 #include <cstring>
 #include <dlfcn.h>
 #include <limits>
+#include <sys/mman.h>
+#include <unistd.h>
 #include <utility>
 #include <vector>
 
@@ -897,22 +900,61 @@ std::uint64_t actorRuntimeId(bedrocktools::sdk::Actor& actor) {
 std::vector<bedrocktools::sdk::Actor*> runtimeActors(bedrocktools::sdk::Level& level) {
     const auto address = bedrocktools::memory::resolve(bedrocktools::memory::SignatureId::ActorManagerList);
     if (!address) return {};
+
+    static std::atomic<int> cachedOffset{-1};
+    static std::atomic<bool> cachedInline{false};
+
+    auto isMappedReadable = [](const void* ptr) -> bool {
+        if (!bedrocktools::sdk::Actor::isPlausiblePointer(ptr)) return false;
+        static const std::uintptr_t pageSize = [] {
+            const long p = sysconf(_SC_PAGESIZE);
+            return p > 0 ? static_cast<std::uintptr_t>(p) : std::uintptr_t{4096};
+        }();
+        const auto raw = reinterpret_cast<std::uintptr_t>(ptr) & 0x00FFFFFFFFFFFFFFULL;
+        const auto page = raw & ~(pageSize - 1);
+        return msync(reinterpret_cast<void*>(page), pageSize, MS_ASYNC) == 0;
+    };
+
+    const auto lvlBase = reinterpret_cast<std::uintptr_t>(&level);
     void* manager = nullptr;
-    if (auto** expectedVt = bedrocktools::core::rtti::vtable("12ActorManager")) {
-        const auto lvlBase = reinterpret_cast<std::uintptr_t>(&level);
-        for (std::size_t off = 0x380; off <= 0x680; off += sizeof(void*)) {
-            void* cand = *reinterpret_cast<void* const*>(lvlBase + off);
-            if (!bedrocktools::sdk::Actor::isPlausiblePointer(cand)) continue;
-            if (*reinterpret_cast<void***>(cand) == expectedVt) {
-                manager = cand;
-                break;
-            }
+    const int offCached = cachedOffset.load(std::memory_order_acquire);
+    if (offCached >= 0) {
+        if (cachedInline.load(std::memory_order_acquire)) {
+            manager = reinterpret_cast<void*>(lvlBase + static_cast<std::size_t>(offCached));
+        } else {
+            void* cand = *reinterpret_cast<void* const*>(lvlBase + static_cast<std::size_t>(offCached));
+            if (bedrocktools::sdk::Actor::isPlausiblePointer(cand)) manager = cand;
         }
-    }
-    if (!manager && bedrockreplay::compat::VersionProfile::get().detectedVersion() == "1.26.62") {
-        void* cand = level.actorManager();
-        if (bedrocktools::sdk::Actor::isPlausiblePointer(cand)) {
-            manager = cand;
+    } else if (auto** expectedVt = bedrocktools::core::rtti::actorManagerVtable()) {
+        // First check canonical offset 0x478, then scan Level+0x200..0x800 safely using msync page check
+        const auto checkAt = [&](std::size_t off) -> bool {
+            void* raw = *reinterpret_cast<void* const*>(lvlBase + off);
+            if (reinterpret_cast<void**>(raw) == expectedVt) {
+                manager = reinterpret_cast<void*>(lvlBase + off);
+                cachedInline.store(true, std::memory_order_release);
+                cachedOffset.store(static_cast<int>(off), std::memory_order_release);
+                bedrockreplay::compat::VersionProfile::get().appendDiagnosticLine(
+                    "[ActorManager] found inline at Level+" + std::to_string(off));
+                return true;
+            }
+            if (isMappedReadable(raw)) {
+                auto** vt = *reinterpret_cast<void***>(raw);
+                if (vt == expectedVt) {
+                    manager = raw;
+                    cachedInline.store(false, std::memory_order_release);
+                    cachedOffset.store(static_cast<int>(off), std::memory_order_release);
+                    bedrockreplay::compat::VersionProfile::get().appendDiagnosticLine(
+                        "[ActorManager] found ptr at Level+" + std::to_string(off));
+                    return true;
+                }
+            }
+            return false;
+        };
+        if (!checkAt(bedrocktools::sdk::offsets::Level::mActorManager)) {
+            for (std::size_t off = 0x200; off <= 0x800; off += sizeof(void*)) {
+                if (off == bedrocktools::sdk::offsets::Level::mActorManager) continue;
+                if (checkAt(off)) break;
+            }
         }
     }
     if (!manager) return {};

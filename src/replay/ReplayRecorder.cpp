@@ -292,9 +292,12 @@ bool ReplayRecorder::captureFreshLevelChunksLocked(
 ) {
     packets.clear();
     if (!bedrocktools::memory::resolve(bedrocktools::memory::SignatureId::LevelChunkSerializeBiomes)) {
-        packets.reserve(mCachedFullChunkPackets.size() + mCachedSubChunkPackets.size());
-        packets.insert(packets.end(), mCachedFullChunkPackets.begin(), mCachedFullChunkPackets.end());
+        packets.reserve(mCachedFullChunkMap.size() + mCachedSubChunkPackets.size());
+        for (const auto& [key, pkt] : mCachedFullChunkMap) packets.push_back(pkt);
         packets.insert(packets.end(), mCachedSubChunkPackets.begin(), mCachedSubChunkPackets.end());
+        bedrockreplay::compat::VersionProfile::get().appendDiagnosticLine(
+            "[Trace] Rec 2: fullChunks=" + std::to_string(mCachedFullChunkMap.size())
+            + " subChunks=" + std::to_string(mCachedSubChunkPackets.size()));
         return true;
     }
     auto* dimension = player.dimension();
@@ -682,8 +685,11 @@ bool ReplayRecorder::observeClientPacket(const bedrocktools::sdk::Packet& packet
         }
         if (serializedOk) {
             SerializedPacket serialized{rawId, std::move(payload)};
-            if (mCachedFullChunkPackets.size() >= 384) mCachedFullChunkPackets.erase(mCachedFullChunkPackets.begin());
-            mCachedFullChunkPackets.push_back(serialized);
+            const auto pos = native::levelChunkPosition(packet);
+            const std::uint64_t key = pos ? chunkColumnKey(*pos) : static_cast<std::uint64_t>(mCachedFullChunkMap.size());
+            if (mCachedFullChunkMap.contains(key) || mCachedFullChunkMap.size() < 1024) {
+                mCachedFullChunkMap.insert_or_assign(key, serialized);
+            }
             const auto captureState = mState.load(std::memory_order_relaxed);
             if (captureState == State::Recording) mPendingPackets.push_back(std::move(serialized));
             else if (captureState == State::Paused) mPausedPackets.push_back(std::move(serialized));
@@ -696,7 +702,7 @@ bool ReplayRecorder::observeClientPacket(const bedrocktools::sdk::Packet& packet
             if (content::serializeReplayPacket(packet, payload)) {
                 SerializedPacket serialized{rawId, std::move(payload)};
                 std::scoped_lock lock(mMutex);
-                if (mCachedSubChunkPackets.size() >= 512) mCachedSubChunkPackets.erase(mCachedSubChunkPackets.begin());
+                if (mCachedSubChunkPackets.size() >= 2048) mCachedSubChunkPackets.erase(mCachedSubChunkPackets.begin());
                 mCachedSubChunkPackets.push_back(serialized);
                 const auto captureState = mState.load(std::memory_order_relaxed);
                 if (captureState == State::Recording) mPendingPackets.push_back(std::move(serialized));
@@ -1457,7 +1463,7 @@ void ReplayRecorder::resetWorldCache() {
     mChunkCaptureCenter.reset();
     mChunkCaptureCursor = 0;
     mChunkRequestModes.clear();
-    mCachedFullChunkPackets.clear();
+    mCachedFullChunkMap.clear();
     mCachedSubChunkPackets.clear();
     if (mState.load(std::memory_order_relaxed) == State::Idle) {
         mSourceLocalUniqueId.reset();

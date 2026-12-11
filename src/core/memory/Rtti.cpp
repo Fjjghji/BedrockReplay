@@ -260,6 +260,44 @@ void** readOnlyBinaryStreamVtable() {
     return cached;
 }
 
+void** actorManagerVtable() {
+    static void** cached = []() -> void** {
+        if (auto** vt = vtable("12ActorManager")) return vt;
+        // Zero-RTTI structural match: 12ActorManager has offsetToTop==0, slots 0..2 = "ADD X0, X0, #imm; RET",
+        // slots 3..4 = executable destructors, slot 5 = non-executable.
+        auto isAddX0Ret = [](std::uintptr_t fnAddr) -> bool {
+            if (!inExecutable(fnAddr) || (fnAddr & 3U) != 0) return false;
+            std::uint32_t insns[2]{};
+            std::memcpy(insns, reinterpret_cast<const void*>(fnAddr), sizeof(insns));
+            return (insns[0] & 0xFFC003FFu) == 0x91000000u && insns[1] == 0xD65F03C0u;
+        };
+        for (const auto& seg : image().segments) {
+            if ((seg.flags & PF_X) != 0 || (seg.flags & PF_R) == 0) continue;
+            const auto begin = (seg.begin + 7U) & ~std::uintptr_t{7U};
+            for (auto addr = begin + 2 * sizeof(std::uintptr_t);
+                 addr + 6 * sizeof(std::uintptr_t) <= seg.end;
+                 addr += sizeof(std::uintptr_t)) {
+                auto** vt = reinterpret_cast<void**>(addr);
+                const auto s0 = reinterpret_cast<std::uintptr_t>(vt[0]);
+                if (!isAddX0Ret(s0)) continue;
+                const auto s1 = reinterpret_cast<std::uintptr_t>(vt[1]);
+                const auto s2 = reinterpret_cast<std::uintptr_t>(vt[2]);
+                if (!isAddX0Ret(s1) || !isAddX0Ret(s2)) continue;
+                const auto s3 = reinterpret_cast<std::uintptr_t>(vt[3]);
+                const auto s4 = reinterpret_cast<std::uintptr_t>(vt[4]);
+                const auto s5 = reinterpret_cast<std::uintptr_t>(vt[5]);
+                if (!inExecutable(s3) || !inExecutable(s4) || inExecutable(s5)) continue;
+                std::intptr_t offsetToTop{};
+                std::memcpy(&offsetToTop, reinterpret_cast<const void*>(addr - 2 * sizeof(std::uintptr_t)), sizeof(offsetToTop));
+                if (offsetToTop != 0) continue;
+                return vt;
+            }
+        }
+        return nullptr;
+    }();
+    return cached;
+}
+
 void* virtualFunction(std::string_view typeName, std::size_t slot) {
     auto** table = vtable(typeName);
     return table ? table[slot] : nullptr;

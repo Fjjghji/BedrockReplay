@@ -29,37 +29,33 @@ ReplayWorldSettings::~ReplayWorldSettings() {
 
 void ReplayWorldSettings::configureReplayWorldLocked() {
     const auto offsets = bedrockreplay::compat::VersionProfile::get().offsets();
-    const auto readU64 = [this](std::size_t offset) -> std::uint64_t {
-        std::uint64_t v{};
+    const auto readI32 = [this](std::size_t offset) -> std::int32_t {
+        std::int32_t v{};
         if (offset + sizeof(v) <= mStorage.size()) std::memcpy(&v, mStorage.data() + offset, sizeof(v));
         return v;
-    };
-    const auto looksLikePtr = [](std::uint64_t v) {
-        const auto u = v & 0x00FFFFFFFFFFFFFFULL;
-        return u >= 0x10000000ULL && u < 0x0001000000000000ULL;
     };
     const auto writeField = [this](std::size_t offset, const auto& value) {
         if (offset + sizeof(value) <= mStorage.size()) {
             std::memcpy(mStorage.data() + offset, &value, sizeof(value));
         }
     };
-    if (!looksLikePtr(readU64(offsets.levelSettingsGameType))) {
+    // Verify 32-bit default values look like normal enum/int fields before patching
+    const auto origGameType = readI32(offsets.levelSettingsGameType);
+    const auto origGenerator = readI32(offsets.levelSettingsGeneratorType);
+    bedrockreplay::compat::VersionProfile::get().appendDiagnosticLine(
+        "[Settings] origGT=" + std::to_string(origGameType) + " origGen=" + std::to_string(origGenerator));
+    if (origGameType >= -1 && origGameType <= 8) {
         writeField(offsets.levelSettingsGameType, SpectatorGameType);
         writeField(offsets.levelSettingsForceGameType, true);
+    }
+    if (origGenerator >= -1 && origGenerator <= 8) {
         writeField(offsets.levelSettingsGeneratorType, VoidGeneratorType);
     }
-    if (!looksLikePtr(readU64(offsets.levelSettingsAchievementsDisabled))) {
-        writeField(offsets.levelSettingsAchievementsDisabled, true);
-    }
-    if (!looksLikePtr(readU64(offsets.levelSettingsTime))) {
-        writeField(offsets.levelSettingsTime, mInitialTime);
-    }
-    if (!looksLikePtr(readU64(offsets.levelSettingsCheatsEnabled))) {
-        writeField(offsets.levelSettingsCheatsEnabled, true);
-        writeField(offsets.levelSettingsCommandsEnabled, true);
-    }
-    if (mHasDefaultSpawn && offsets.levelSettingsDefaultSpawn + sizeof(mDefaultSpawn) <= mStorage.size()
-        && !looksLikePtr(readU64(offsets.levelSettingsDefaultSpawn))) {
+    writeField(offsets.levelSettingsAchievementsDisabled, true);
+    writeField(offsets.levelSettingsTime, mInitialTime);
+    writeField(offsets.levelSettingsCheatsEnabled, true);
+    writeField(offsets.levelSettingsCommandsEnabled, true);
+    if (mHasDefaultSpawn && offsets.levelSettingsDefaultSpawn + sizeof(mDefaultSpawn) <= mStorage.size()) {
         std::memcpy(mStorage.data() + offsets.levelSettingsDefaultSpawn, mDefaultSpawn.data(), sizeof(mDefaultSpawn));
     }
 }

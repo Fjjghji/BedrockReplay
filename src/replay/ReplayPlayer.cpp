@@ -720,10 +720,10 @@ bool ReplayPlayer::applyMovementLocked(bedrocktools::sdk::Player* player, std::s
             };
             auto* aabbShape = bedrocktools::sdk::field<void*>(
                 target,
-                bedrocktools::sdk::offsets::Actor::mStateVectorComponent
+                bedrocktools::sdk::Actor::shifted(bedrocktools::sdk::offsets::Actor::mStateVectorComponent)
                     + bedrocktools::sdk::offsets::BuiltInActorComponents::mAABBShapeComponent
             );
-            if (aabbShape) {
+            if (bedrocktools::sdk::Actor::isPlausiblePointer(aabbShape)) {
                 auto& bounds = bedrocktools::sdk::field<bedrocktools::sdk::AABB>(
                     aabbShape,
                     bedrocktools::sdk::offsets::AABBShapeComponent::mAABB
