@@ -401,7 +401,26 @@ bool ReplayRecorder::captureFreshActorsLocked(
     const auto localRuntimeId = native::actorRuntimeId(player);
     const auto localUniqueId = native::actorUniqueId(player);
     auto actors = native::runtimeActors(*level);
-    packets.reserve(actors.size() * 2);
+    bedrockreplay::compat::VersionProfile::get().appendDiagnosticLine(
+        "[Trace] Rec 3a: actors=" + std::to_string(actors.size())
+        + " uid=" + std::to_string(localUniqueId)
+        + " rid=" + std::to_string(localRuntimeId));
+    packets.reserve(actors.size() * 2 + mAddPlayerSnapshotPackets.size() + mSpawnSnapshotPackets.size());
+    if (actors.empty()) {
+        for (const auto& [rid, pkt] : mAddPlayerSnapshotPackets) {
+            if (rid == localRuntimeId) continue;
+            packets.push_back(pkt);
+            appendActorStateLocked(rid, packets, true, true);
+            mCapturedActorRuntimeIds.emplace(rid);
+        }
+        for (const auto& [rid, pkt] : mSpawnSnapshotPackets) {
+            if (rid == localRuntimeId || mCapturedActorRuntimeIds.contains(rid)) continue;
+            packets.push_back(pkt);
+            appendActorStateLocked(rid, packets, true, true);
+            mCapturedActorRuntimeIds.emplace(rid);
+        }
+        return true;
+    }
     for (auto* actor : actors) {
         if (!actor || actor == &player) continue;
         const auto runtimeId = native::actorRuntimeId(*actor);
@@ -884,30 +903,37 @@ bool ReplayRecorder::beginRecordingLocked(bedrocktools::sdk::Player& player) {
     mSourceLocalUniqueId = sourceUniqueId;
     mSourceLocalRuntimeId = sourceRuntimeId;
     mRecordedLocalRuntimeId = ReplayRecordedPlayerRuntimeId;
+    const bool exact12662 = bedrockreplay::compat::VersionProfile::get().detectedVersion() == "1.26.62";
     bedrockreplay::compat::VersionProfile::get().appendDiagnosticLine("[Trace] Rec 4c: playerList");
-    if (auto playerList = native::createPlayerListAddPacket(
-            *level,
-            *sourcePlayerUuid,
-            sourceUniqueId,
-            native::replayPlayerUuid(),
-            ReplayRecordedPlayerUniqueId
-        )) {
-        std::string payload;
-        if (native::serialize(*playerList, payload)) {
-            freshPlayerListPacket = {
-                static_cast<int>(MinecraftPacketIds::PlayerList),
-                std::move(payload)
-            };
+    if (exact12662) {
+        if (auto playerList = native::createPlayerListAddPacket(
+                *level,
+                *sourcePlayerUuid,
+                sourceUniqueId,
+                native::replayPlayerUuid(),
+                ReplayRecordedPlayerUniqueId
+            )) {
+            std::string payload;
+            if (native::serialize(*playerList, payload)) {
+                freshPlayerListPacket = {
+                    static_cast<int>(MinecraftPacketIds::PlayerList),
+                    std::move(payload)
+                };
+            }
         }
+    } else if (!mPlayerListSnapshotPackets.empty()) {
+        freshPlayerListPacket = mPlayerListSnapshotPackets.back();
     }
-    if (freshPlayerListPacket.payload.empty()) {
+    if (freshPlayerListPacket.payload.empty() && exact12662) {
         setStatusLocked("Не удалось сохранить список скинов; запись не запущена");
         return false;
     }
-    if (auto skin = native::createPlayerSkinPacket(player, native::replayPlayerUuid())) {
-        std::string payload;
-        if (native::serialize(*skin, payload)) {
-            freshPlayerSkinPackets.push_back({static_cast<int>(MinecraftPacketIds::PlayerSkin), std::move(payload)});
+    if (exact12662) {
+        if (auto skin = native::createPlayerSkinPacket(player, native::replayPlayerUuid())) {
+            std::string payload;
+            if (native::serialize(*skin, payload)) {
+                freshPlayerSkinPackets.push_back({static_cast<int>(MinecraftPacketIds::PlayerSkin), std::move(payload)});
+            }
         }
     }
     if (const auto state = mActorStateSnapshotPackets.find(sourceRuntimeId);
@@ -945,15 +971,17 @@ bool ReplayRecorder::beginRecordingLocked(bedrocktools::sdk::Player& player) {
             }
         }
     }
-    for (const auto& held : createHeldStatePackets(player)) {
-        auto packet = native::createPacket(held.id);
-        if (!packet || !native::deserialize(*packet, held.payload)
-            || !native::remapRecordedPlayerReferences(
-                *packet, sourceUniqueId, sourceRuntimeId,
-                ReplayRecordedPlayerUniqueId, ReplayRecordedPlayerRuntimeId
-            )) continue;
-        std::string payload;
-        if (native::serialize(*packet, payload)) recordedPlayerStatePackets.push_back({held.id, std::move(payload)});
+    if (exact12662) {
+        for (const auto& held : createHeldStatePackets(player)) {
+            auto packet = native::createPacket(held.id);
+            if (!packet || !native::deserialize(*packet, held.payload)
+                || !native::remapRecordedPlayerReferences(
+                    *packet, sourceUniqueId, sourceRuntimeId,
+                    ReplayRecordedPlayerUniqueId, ReplayRecordedPlayerRuntimeId
+                )) continue;
+            std::string payload;
+            if (native::serialize(*packet, payload)) recordedPlayerStatePackets.push_back({held.id, std::move(payload)});
+        }
     }
 
     std::error_code ec;
@@ -1008,7 +1036,7 @@ bool ReplayRecorder::beginRecordingLocked(bedrocktools::sdk::Player& player) {
         }
     }
 
-    if (!writePacketLocked(ReplayAction::GamePacket, freshPlayerListPacket)) {
+    if (!freshPlayerListPacket.payload.empty() && !writePacketLocked(ReplayAction::GamePacket, freshPlayerListPacket)) {
         mWriter.abort();
         setStatusLocked("Не удалось записать список игроков");
         return false;

@@ -909,14 +909,10 @@ std::vector<bedrocktools::sdk::Actor*> runtimeActors(bedrocktools::sdk::Level& l
             }
         }
     }
-    if (!manager) {
+    if (!manager && bedrockreplay::compat::VersionProfile::get().detectedVersion() == "1.26.62") {
         void* cand = level.actorManager();
         if (bedrocktools::sdk::Actor::isPlausiblePointer(cand)) {
-            void** vt = *reinterpret_cast<void***>(cand);
-            if (bedrocktools::sdk::Actor::isPlausiblePointer(vt)
-                && bedrocktools::core::rtti::isExecutableAddress(vt[0])) {
-                manager = cand;
-            }
+            manager = cand;
         }
     }
     if (!manager) return {};
