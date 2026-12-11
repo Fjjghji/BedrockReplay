@@ -274,6 +274,8 @@ void packetReceivedDetour(
     if (packetReceivedOriginal) packetReceivedOriginal(self, source, packet, size);
 }
 
+bool handleReplayCommand(const bedrocktools::sdk::Packet& packet);
+
 void packetSentDetour(
     void* self,
     const void* target,
