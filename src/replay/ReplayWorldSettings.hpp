@@ -26,7 +26,7 @@ private:
     void configureReplayWorldLocked();
     bool destroyLocked();
 
-    alignas(16) std::array<std::byte, 0x460> mStorage{};
+    alignas(16) std::array<std::byte, 0x1000> mStorage{};
     mutable std::mutex mMutex;
     std::array<int, 3> mDefaultSpawn{};
     int mInitialTime{};

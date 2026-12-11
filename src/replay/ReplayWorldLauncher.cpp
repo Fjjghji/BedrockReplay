@@ -145,7 +145,7 @@ bool isExpectedMinecraftGame(void* candidate) {
     return bedrocktools::core::rtti::isExecutableAddress(vt[0]);
 }
 
-std::uintptr_t resolveStartLocalServerFromLiveGame(void* game) {
+std::uintptr_t resolveStartLocalServerFromLiveGame(void* game, std::uintptr_t canStartAddress, int* outSlot = nullptr, int* outScore = nullptr) {
     if (!game) return 0;
     void** vt = *reinterpret_cast<void***>(game);
     if (!vt) return 0;
@@ -156,6 +156,7 @@ std::uintptr_t resolveStartLocalServerFromLiveGame(void* game) {
     };
     std::uintptr_t bestAddr = 0;
     int bestScore = 0;
+    int bestSlot = -1;
     for (std::size_t slot = 0; slot < 360; ++slot) {
         void* fn = vt[slot];
         if (!bedrocktools::core::rtti::isExecutableAddress(fn)) break;
@@ -164,23 +165,40 @@ std::uintptr_t resolveStartLocalServerFromLiveGame(void* game) {
         bool hasX8 = false;
         bool hasW6 = false;
         bool hasTbzW0 = false;
-        int argMoves = 0;
-        for (std::size_t i = 0; i < 36; ++i) {
-            const auto insn = readInsn(addr + i * 4);
+        bool callsCanStart = false;
+        unsigned argMask = 0;
+        for (std::size_t i = 0; i < 48; ++i) {
+            const auto pc = addr + i * 4;
+            const auto insn = readInsn(pc);
             if ((insn & 0xFFFFFFE0u) == 0xD53BD040u) hasTpidr = true;
             if ((insn & 0xFFFFFFE0u) == 0xAA0803E0u) hasX8 = true;
             if ((insn & 0xFFFFFFE0u) == 0x2A0603E0u || (insn & 0xFFFFFFE0u) == 0xAA0603E0u) hasW6 = true;
-            if ((insn & 0xFFE0FFE0u) == 0xAA0003E0u && ((insn >> 16) & 0x1Fu) <= 5u) ++argMoves;
+            if ((insn & 0xFFE0FFE0u) == 0xAA0003E0u) {
+                const unsigned rm = (insn >> 16) & 0x1Fu;
+                if (rm <= 5u) argMask |= (1u << rm);
+            }
             if ((insn & 0xFFF8001Fu) == 0x36000000u || (insn & 0xFF00001Fu) == 0x34000000u) hasTbzW0 = true;
+            if (canStartAddress && (insn & 0xFC000000u) == 0x94000000u) {
+                const auto signedImm26 = static_cast<std::int32_t>(insn << 6) >> 6;
+                const auto target = static_cast<std::uintptr_t>(
+                    static_cast<std::int64_t>(pc) + static_cast<std::int64_t>(signedImm26) * 4);
+                if (target == canStartAddress) callsCanStart = true;
+            }
         }
-        if (argMoves >= 4 && hasW6) {
-            const int score = argMoves * 2 + (hasX8 ? 6 : 0) + (hasTbzW0 ? 4 : 0) + (hasTpidr ? 2 : 0);
+        int distinctArgs = 0;
+        for (unsigned b = 0; b < 6; ++b) if (argMask & (1u << b)) ++distinctArgs;
+        if (callsCanStart || (hasX8 && hasW6 && distinctArgs >= 5)) {
+            const int score = (callsCanStart ? 50 : 0) + distinctArgs * 3 + (hasX8 ? 8 : 0)
+                + (hasW6 ? 4 : 0) + (hasTbzW0 ? 4 : 0) + (hasTpidr ? 2 : 0);
             if (score > bestScore) {
                 bestScore = score;
                 bestAddr = addr;
+                bestSlot = static_cast<int>(slot);
             }
         }
     }
+    if (outSlot) *outSlot = bestSlot;
+    if (outScore) *outScore = bestScore;
     return bestAddr;
 }
 
@@ -200,7 +218,7 @@ bool ReplayWorldLauncher::canLaunch() const {
     auto* game = getMinecraftGame(client, getterAddress);
     if (!isExpectedMinecraftGame(game)) return false;
     auto startAddress = bedrocktools::memory::resolve(bedrocktools::memory::SignatureId::MinecraftGameStartLocalServerAsync);
-    if (!startAddress) startAddress = resolveStartLocalServerFromLiveGame(game);
+    if (!startAddress) startAddress = resolveStartLocalServerFromLiveGame(game, canStartAddress);
     if (!startAddress) return false;
     using CanStartFn = bool(*)(void*);
     return reinterpret_cast<CanStartFn>(canStartAddress)(game);
@@ -252,12 +270,16 @@ bool ReplayWorldLauncher::launch() {
         mStatus = "Проверка vtable MinecraftGame не пройдена (MC " + mcVer + ")";
         return false;
     }
+    int resolvedSlot = -1;
+    int resolvedScore = 0;
     auto startAddress = bedrocktools::memory::resolve(bedrocktools::memory::SignatureId::MinecraftGameStartLocalServerAsync);
-    if (!startAddress) startAddress = resolveStartLocalServerFromLiveGame(game);
+    if (!startAddress) startAddress = resolveStartLocalServerFromLiveGame(game, canStartAddress, &resolvedSlot, &resolvedScore);
     if (!startAddress) {
         mStatus = "Не найдена StartLocalServerAsync в vtable MinecraftGame (MC " + mcVer + ")";
         return false;
     }
+    bedrockreplay::compat::VersionProfile::get().appendDiagnosticLine(
+        "[Trace] Launch: slot=" + std::to_string(resolvedSlot) + " score=" + std::to_string(resolvedScore));
     using CanStartFn = bool(*)(void*);
     if (!reinterpret_cast<CanStartFn>(canStartAddress)(game)) {
         mStatus = "Minecraft ещё не готов к запуску мира повтора";
@@ -281,6 +303,7 @@ bool ReplayWorldLauncher::launch() {
         &launchContext,
         0
     );
+    bedrockreplay::compat::VersionProfile::get().appendDiagnosticLine("[Trace] Launch: StartFn OK");
     mStatus = "Запуск мира повтора";
     return true;
 }

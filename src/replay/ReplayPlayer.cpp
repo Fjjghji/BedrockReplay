@@ -80,6 +80,7 @@ bool isSubChunkPacket(std::int32_t id) {
 }
 
 bool refreshReplayRenderChunks() {
+    if (!bedrocktools::memory::resolve(bedrocktools::memory::SignatureId::RenderLevel)) return false;
     auto* client = ReplayWorldLauncher::get().clientInstance();
     auto* renderer = client ? client->levelRenderer() : nullptr;
     const auto address = bedrocktools::memory::resolve(
@@ -807,20 +808,23 @@ bool ReplayPlayer::loadSnapshotLocked(bedrocktools::sdk::Player* player) {
         return true;
     }
 
-    auto* dimension = player->dimension();
-    auto* region = dimension ? dimension->blockSource() : nullptr;
-    auto* source = region ? region->chunkSource() : nullptr;
-    if (!source) {
-        setFailedLocked("Источник чанков недоступен");
-        return false;
-    }
-
-    mRetainedSnapshotChunks.resize(mSnapshotChunkColumns.size());
+    const bool canQueryChunkSource = bedrocktools::memory::resolve(
+        bedrocktools::memory::SignatureId::LevelChunkSerializeBiomes) != 0;
     std::size_t readyColumns = 0;
-    for (std::size_t index = 0; index < mSnapshotChunkColumns.size(); ++index) {
-        auto& chunk = mRetainedSnapshotChunks[index];
-        if (!chunk) chunk = source->existingChunk(mSnapshotChunkColumns[index]);
-        if (chunk) ++readyColumns;
+    if (canQueryChunkSource) {
+        auto* dimension = player->dimension();
+        auto* region = dimension ? dimension->blockSource() : nullptr;
+        auto* source = region ? region->chunkSource() : nullptr;
+        if (!source) {
+            setFailedLocked("Источник чанков недоступен");
+            return false;
+        }
+        mRetainedSnapshotChunks.resize(mSnapshotChunkColumns.size());
+        for (std::size_t index = 0; index < mSnapshotChunkColumns.size(); ++index) {
+            auto& chunk = mRetainedSnapshotChunks[index];
+            if (!chunk) chunk = source->existingChunk(mSnapshotChunkColumns[index]);
+            if (chunk) ++readyColumns;
+        }
     }
 
     if (!mSnapshotLevelChunksDispatched) {
@@ -850,7 +854,7 @@ bool ReplayPlayer::loadSnapshotLocked(bedrocktools::sdk::Player* player) {
             if (budget.consumed(packet.payload.size())) return true;
         }
         mSnapshotPacketIndex = 0;
-        if (mSnapshotChunkColumns.empty()) {
+        if (mSnapshotChunkColumns.empty() && canQueryChunkSource) {
             setFailedLocked("В снимке повтора нет чанков");
             return false;
         }
@@ -862,19 +866,22 @@ bool ReplayPlayer::loadSnapshotLocked(bedrocktools::sdk::Player* player) {
     }
 
     ++mSnapshotChunkWaitTicks;
-    if (readyColumns != mSnapshotChunkColumns.size()) {
-        mSnapshotColumnsReadyTicks = 0;
-        if (mSnapshotChunkWaitTicks >= 1200) {
-            setFailedLocked("Превышено время загрузки чанков");
-            return false;
+    if (canQueryChunkSource) {
+        if (readyColumns != mSnapshotChunkColumns.size()) {
+            mSnapshotColumnsReadyTicks = 0;
+            if (mSnapshotChunkWaitTicks >= 1200) {
+                setFailedLocked("Превышено время загрузки чанков");
+                return false;
+            }
+            mStatus = "Загрузка чанков мира ("
+                + std::to_string(readyColumns) + "/"
+                + std::to_string(mSnapshotChunkColumns.size()) + ")";
+            return true;
         }
-        mStatus = "Загрузка чанков мира ("
-            + std::to_string(readyColumns) + "/"
-            + std::to_string(mSnapshotChunkColumns.size()) + ")";
+        if (++mSnapshotColumnsReadyTicks < 2) return true;
+    } else if (mSnapshotChunkWaitTicks < 12) {
         return true;
     }
-
-    if (++mSnapshotColumnsReadyTicks < 2) return true;
 
     if (!mSnapshotSubChunksDispatched) {
         while (mSnapshotPacketIndex < mReplay.snapshotPackets.size()) {
@@ -953,6 +960,7 @@ bool ReplayPlayer::loadSnapshotLocked(bedrocktools::sdk::Player* player) {
     mSnapshotLoaded = true;
     mReplayLevel = player->level();
     mRenderRefreshPending = true;
+    bedrockreplay::compat::VersionProfile::get().appendDiagnosticLine("[Trace] Play: snapshotLoaded OK");
     mSceneWarmupTicks = SceneWarmupTicks;
     mSceneWarmupTotalTicks = mSceneWarmupTicks;
     mState = State::LoadingSnapshot;
@@ -1792,6 +1800,7 @@ bedrocktools::sdk::Vec3 ReplayPlayer::clipPlayerCamera(const bedrocktools::sdk::
     std::scoped_lock lock(mMutex);
     if (!finiteVector(eye) || !finiteVector(desired) || !renderReadyLocked()
         || mSeekTarget || mRewindTarget) return eye;
+    if (!bedrocktools::memory::resolve(bedrocktools::memory::SignatureId::LevelChunkSerializeBiomes)) return desired;
     auto* client = ReplayWorldLauncher::get().clientInstance();
     auto* player = client ? client->localPlayer() : nullptr;
     if (!player || player != mLocalPlayer || player->level() != mReplayLevel) return eye;
@@ -1833,6 +1842,7 @@ float ReplayPlayer::estimateAcousticOcclusion(
     std::scoped_lock lock(mMutex);
     if (!finiteVector(listenerPos) || !finiteVector(speakerPos) || !renderReadyLocked()
         || mSeekTarget || mRewindTarget) return 0.0f;
+    if (!bedrocktools::memory::resolve(bedrocktools::memory::SignatureId::LevelChunkSerializeBiomes)) return 0.0f;
     auto* client = ReplayWorldLauncher::get().clientInstance();
     auto* player = client ? client->localPlayer() : nullptr;
     if (!player || player != mLocalPlayer || player->level() != mReplayLevel) return 0.0f;
