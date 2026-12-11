@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <cstring>
+#include <dlfcn.h>
 #include <limits>
 #include <link.h>
 #include <mutex>
@@ -112,6 +113,16 @@ bool inReadableRange(std::uintptr_t address, std::size_t bytes) {
 }
 
 void** resolve(std::string_view typeName) {
+    // Fast path: check exported Itanium vtable symbol (_ZTV<typeName>)
+    if (!typeName.empty() && typeName.size() < 120) {
+        std::string ztv = "_ZTV";
+        ztv.append(typeName);
+        if (void* sym = dlsym(RTLD_DEFAULT, ztv.c_str())) {
+            auto** addressPoint = reinterpret_cast<void**>(sym) + 2;
+            const auto first = reinterpret_cast<std::uintptr_t>(addressPoint[0]);
+            if (inExecutable(first)) return addressPoint;
+        }
+    }
     for (const auto name : findNames(typeName)) {
         for (const auto nameRef : findPointers(name)) {
             if (nameRef < sizeof(std::uintptr_t)) continue;

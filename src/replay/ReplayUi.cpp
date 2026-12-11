@@ -2584,19 +2584,38 @@ void ReplayUi::frame() {
         auto& rec = ReplayRecorder::get();
         const auto recState = rec.state();
         const float scale = std::clamp(std::min(static_cast<float>(width) / 1280.0f, static_cast<float>(height) / 720.0f), 0.75f, 1.35f);
-        ImGui::SetNextWindowPos(ImVec2(14.0f * scale, 14.0f * scale), ImGuiCond_FirstUseEver);
+        static bool pillPosInit = false;
+        static ImVec2 pillPos(0.0f, 0.0f);
+        if (!pillPosInit) {
+            pillPos = ImVec2(14.0f * scale, 14.0f * scale);
+            pillPosInit = true;
+        }
+        pillPos.x = std::clamp(pillPos.x, 4.0f, std::max(4.0f, static_cast<float>(width) - 80.0f * scale));
+        pillPos.y = std::clamp(pillPos.y, 4.0f, std::max(4.0f, static_cast<float>(height) - 44.0f * scale));
+        ImGui::SetNextWindowPos(pillPos, ImGuiCond_Always);
         ImGui::SetNextWindowBgAlpha(0.88f);
-        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(8.0f * scale, 6.0f * scale));
-        ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(6.0f * scale, 4.0f * scale));
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(6.0f * scale, 5.0f * scale));
+        ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(5.0f * scale, 4.0f * scale));
         ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 2.0f);
         ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0.11f, 0.12f, 0.13f, 0.90f));
         ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(0.28f, 0.30f, 0.32f, 1.0f));
         constexpr ImGuiWindowFlags pillFlags = ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize
-            | ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings
+            | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings
             | ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoNav;
         if (ImGui::Begin("##ReplayRecordPill", nullptr, pillFlags)) {
             static bool pillCollapsed = false;
             const float btnH = 30.0f * scale;
+            // Drag handle (hold and drag to move button anywhere on screen)
+            ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.20f, 0.22f, 0.24f, 0.90f));
+            ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.28f, 0.30f, 0.33f, 1.0f));
+            ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImVec4(0.32f, 0.35f, 0.38f, 1.0f));
+            ImGui::Button("::", ImVec2(24.0f * scale, pillCollapsed ? 24.0f * scale : btnH));
+            if (ImGui::IsItemActive() && ImGui::IsMouseDragging(ImGuiMouseButton_Left, 2.0f)) {
+                pillPos.x += io.MouseDelta.x;
+                pillPos.y += io.MouseDelta.y;
+            }
+            ImGui::PopStyleColor(3);
+            ImGui::SameLine();
             if (pillCollapsed) {
                 ImGui::PushStyleColor(ImGuiCol_Button, recState == ReplayRecorder::State::Recording
                     ? ImVec4(0.68f, 0.18f, 0.18f, 0.85f)
