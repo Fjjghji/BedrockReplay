@@ -208,6 +208,23 @@ bool installBlockChangedHook() {
         bedrockreplay::compat::VersionProfile::get().appendDiagnosticLine("[Runtime] BlockSource vtable slots invalid for this MC version; skipping fireBlockChanged hook");
         return false;
     }
+    // Sanity-check that target looks like the 9-arg fireBlockChanged (saves >= 4 args X0..X7)
+    {
+        int argMoves = 0;
+        const auto addr = reinterpret_cast<std::uintptr_t>(target);
+        for (std::size_t i = 0; i < 28; ++i) {
+            std::uint32_t insn{};
+            std::memcpy(&insn, reinterpret_cast<const void*>(addr + i * 4), sizeof(insn));
+            if (((insn & 0xFFE0FFE0u) == 0xAA0003E0u || (insn & 0xFFE0FFE0u) == 0x2A0003E0u)
+                && ((insn >> 16) & 0x1Fu) <= 7u) {
+                ++argMoves;
+            }
+        }
+        if (argMoves < 4) {
+            bedrockreplay::compat::VersionProfile::get().appendDiagnosticLine("[Runtime] BlockSource slot 64 does not match fireBlockChanged signature; skipping hook");
+            return false;
+        }
+    }
     blockChangedHook = bedrocktools::hooks::install(target, reinterpret_cast<void*>(blockChangedDetour),
         reinterpret_cast<void**>(&blockChangedOriginal));
     if (!blockChangedHook) {
@@ -276,15 +293,35 @@ void injectReplayCommand(bedrocktools::sdk::Packet& packet) {
     if (native::packetId(packet) != static_cast<int>(MinecraftPacketIds::AvailableCommands)) return;
 
     const auto payload = reinterpret_cast<std::uintptr_t>(packet.payload());
-    auto& enumValues = *reinterpret_cast<std::vector<std::string>*>(
-        payload + bedrocktools::sdk::offsets::AvailableCommandsPacketPayload::mEnumValues
-    );
-    auto& enums = *reinterpret_cast<std::vector<AvailableEnumData>*>(
-        payload + bedrocktools::sdk::offsets::AvailableCommandsPacketPayload::mEnums
-    );
-    auto& commands = *reinterpret_cast<std::vector<AvailableCommandData>*>(
-        payload + bedrocktools::sdk::offsets::AvailableCommandsPacketPayload::mCommands
-    );
+    if (payload < 0x10000) return;
+
+    // Validate vector headers before mutating to prevent crashes if payload offsets shifted on a newer MC version
+    auto validVec = [](std::uintptr_t vecAddr, std::size_t elemSize, std::size_t maxCount) -> bool {
+        std::uintptr_t raw[3]{};
+        std::memcpy(raw, reinterpret_cast<const void*>(vecAddr), sizeof(raw));
+        if (raw[0] == 0 && raw[1] == 0 && raw[2] == 0) return true;
+        if (raw[0] < 0x10000 || raw[1] < raw[0] || raw[2] < raw[1]) return false;
+        const std::size_t bytes = raw[1] - raw[0];
+        if (bytes % elemSize != 0) return false;
+        return (bytes / elemSize) <= maxCount && (raw[2] - raw[0]) <= maxCount * elemSize * 4;
+    };
+
+    const auto enumValuesAddr = payload + bedrocktools::sdk::offsets::AvailableCommandsPacketPayload::mEnumValues;
+    const auto enumsAddr = payload + bedrocktools::sdk::offsets::AvailableCommandsPacketPayload::mEnums;
+    const auto commandsAddr = payload + bedrocktools::sdk::offsets::AvailableCommandsPacketPayload::mCommands;
+    if (!validVec(enumValuesAddr, sizeof(std::string), 200000)
+        || !validVec(enumsAddr, sizeof(AvailableEnumData), 100000)
+        || !validVec(commandsAddr, sizeof(AvailableCommandData), 20000)) {
+        static std::atomic_bool loggedSkip{false};
+        if (!loggedSkip.exchange(true)) {
+            bedrockreplay::compat::VersionProfile::get().appendDiagnosticLine("[Runtime] Skipped /record autocomplete injection (AvailableCommands layout differs)");
+        }
+        return;
+    }
+
+    auto& enumValues = *reinterpret_cast<std::vector<std::string>*>(enumValuesAddr);
+    auto& enums = *reinterpret_cast<std::vector<AvailableEnumData>*>(enumsAddr);
+    auto& commands = *reinterpret_cast<std::vector<AvailableCommandData>*>(commandsAddr);
 
     if (std::any_of(enums.begin(), enums.end(), [](const auto& value) {
         return value.name == ReplayActionEnumName;
@@ -688,6 +725,10 @@ bool ReplayRuntime::install() {
     });
     bedrocktools::events::bus().subscribe<bedrocktools::events::LocalPlayerTickEvent>([](auto& event) {
         if (!active.load(std::memory_order_acquire)) return;
+        static std::atomic_bool loggedFirstTick{false};
+        if (!loggedFirstTick.exchange(true)) {
+            bedrockreplay::compat::VersionProfile::get().appendDiagnosticLine("[Trace] First LocalPlayerTick OK");
+        }
         auto& recorder = ReplayRecorder::get();
         const auto before = recorder.state();
         recorder.tick(event.player);

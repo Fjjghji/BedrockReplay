@@ -82,11 +82,18 @@ bool clientUpdateDetour(void* clientInstance, bool value, bool updateSimulation)
 }
 
 bool levelInitializeDetour(void* level, const std::string* levelName, void* levelSettings, void* experiments, const std::string* levelId, void* biomeOptLo, void* biomeOptHi, void* initializationContext) {
+    static bool loggedEnter = false;
+    if (!loggedEnter) {
+        loggedEnter = true;
+        bedrockreplay::compat::VersionProfile::get().appendDiagnosticLine("[Trace] LevelInit enter");
+    }
     const bool initialized = levelInitializeOriginal
         ? levelInitializeOriginal(level, levelName, levelSettings, experiments, levelId, biomeOptLo, biomeOptHi, initializationContext)
         : false;
     if (!initialized) return false;
-    LevelStateEvent event{LevelPhase::Initializing, level, levelName, levelSettings, levelId};
+    const auto safeName = (reinterpret_cast<std::uintptr_t>(levelName) >= 0x10000) ? levelName : nullptr;
+    const auto safeId = (reinterpret_cast<std::uintptr_t>(levelId) >= 0x10000) ? levelId : nullptr;
+    LevelStateEvent event{LevelPhase::Initializing, level, safeName, levelSettings, safeId};
     bus().publish(event);
     return true;
 }

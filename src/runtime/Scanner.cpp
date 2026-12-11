@@ -337,14 +337,40 @@ bool resolveSelectedUnlocked(const std::vector<std::size_t>& ids, bool reportDia
         return false;
     };
 
-    // 4a-0. LevelInit from LevelDtor vtable[0] -> vtable[2] (zero-RTTI, works even if typeinfo names changed)
+    // 4a-0. LevelInit from LevelDtor vtable[0] -> scan slots [2..12] for multi-arg Level::initialize
     constexpr auto kLevelInitId = static_cast<std::size_t>(SignatureId::LevelInit);
     constexpr auto kLevelDtorId = static_cast<std::size_t>(SignatureId::LevelDtor);
     if (gAddresses[kLevelInitId].load(std::memory_order_relaxed) == 0) {
         const auto dtorAddr = gAddresses[kLevelDtorId].load(std::memory_order_relaxed);
         if (dtorAddr != 0) {
-            if (void* fn = bedrocktools::core::rtti::vtableSlotFromEntry(reinterpret_cast<const void*>(dtorAddr), 2)) {
-                gAddresses[kLevelInitId].store(reinterpret_cast<std::uintptr_t>(fn), std::memory_order_relaxed);
+            if (auto** vt = bedrocktools::core::rtti::vtableFromEntry(reinterpret_cast<const void*>(dtorAddr))) {
+                std::uintptr_t bestInit = 0;
+                int bestScore = 0;
+                for (std::size_t slot = 2; slot <= 12; ++slot) {
+                    void* fn = vt[slot];
+                    if (!bedrocktools::core::rtti::isExecutableAddress(fn)) break;
+                    const auto addr = reinterpret_cast<std::uintptr_t>(fn);
+                    if (!inAnySegment(addr, 96)) continue;
+                    bool hasTpidr = false;
+                    bool hasX6 = false;
+                    int argMoves = 0;
+                    for (std::size_t i = 0; i < 24; ++i) {
+                        const auto insn = readInsn(addr + i * 4);
+                        if ((insn & 0xFFFFFFE0u) == 0xD53BD040u) hasTpidr = true;
+                        if ((insn & 0xFFFFFFE0u) == 0xAA0603E0u) hasX6 = true;
+                        if ((insn & 0xFFE0FFE0u) == 0xAA0003E0u && ((insn >> 16) & 0x1Fu) <= 6u) ++argMoves;
+                    }
+                    if (hasTpidr && argMoves >= 4) {
+                        const int score = argMoves * 2 + (hasX6 ? 4 : 0) + (slot == 2 ? 1 : 0);
+                        if (score > bestScore) {
+                            bestScore = score;
+                            bestInit = addr;
+                        }
+                    }
+                }
+                if (bestInit != 0) {
+                    gAddresses[kLevelInitId].store(bestInit, std::memory_order_relaxed);
+                }
             }
         }
     }
