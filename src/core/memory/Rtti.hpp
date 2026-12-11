@@ -8,6 +8,8 @@
 namespace bedrocktools::core::rtti {
 
 void** vtable(std::string_view typeName);
+void** binaryStreamVtable();
+void** readOnlyBinaryStreamVtable();
 void* virtualFunction(std::string_view typeName, std::size_t slot);
 void** vtableFromEntry(const void* slot0Address);
 void* vtableSlotFromEntry(const void* slot0Address, std::size_t targetSlot);

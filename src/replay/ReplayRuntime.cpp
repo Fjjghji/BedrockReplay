@@ -791,6 +791,12 @@ bool ReplayRuntime::install() {
         return false;
     }
     ReplayVoice::get().startNetworkBridge(bedrocktools::core::Runtime::get().configDirectory());
+    {
+        const auto bs = bedrocktools::core::rtti::binaryStreamVtable() != nullptr;
+        const auto ro = bedrocktools::core::rtti::readOnlyBinaryStreamVtable() != nullptr;
+        bedrockreplay::compat::VersionProfile::get().appendDiagnosticLine(
+            "[Stream] BinaryStream=" + std::to_string(bs) + " ReadOnlyBinaryStream=" + std::to_string(ro));
+    }
     ReplayUi::get().installInput();
     bedrocktools::events::bus().subscribe<bedrocktools::events::FrameEvent>([](auto&) {
         CinematicCamera::get().beginRenderFrame();

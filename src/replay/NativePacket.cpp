@@ -244,15 +244,8 @@ bool readUnsignedVarInt64(
     return false;
 }
 
-void fallbackStreamDtor(void*) {}
-void* fallbackBinaryStreamVtable[8]{
-    reinterpret_cast<void*>(&fallbackStreamDtor),
-    reinterpret_cast<void*>(&fallbackStreamDtor),
-    nullptr, nullptr, nullptr, nullptr, nullptr, nullptr
-};
-
 bool setupReadStream(ReadOnlyBinaryStreamLayout& stream, std::string_view payload) {
-    stream.vtable = bedrocktools::core::rtti::vtable("20ReadOnlyBinaryStream");
+    stream.vtable = bedrocktools::core::rtti::readOnlyBinaryStreamVtable();
     if (!stream.vtable) return false;
     stream.ownedBuffer.clear();
     stream.view = payload;
@@ -262,10 +255,8 @@ bool setupReadStream(ReadOnlyBinaryStreamLayout& stream, std::string_view payloa
 }
 
 bool setupWriteStream(BinaryStreamLayout& stream) {
-    stream.base.vtable = bedrocktools::core::rtti::vtable("12BinaryStream");
-    if (!stream.base.vtable) {
-        stream.base.vtable = fallbackBinaryStreamVtable;
-    }
+    stream.base.vtable = bedrocktools::core::rtti::binaryStreamVtable();
+    if (!stream.base.vtable) return false;
     stream.base.ownedBuffer.clear();
     stream.base.view = stream.base.ownedBuffer;
     stream.base.readPointer = 0;

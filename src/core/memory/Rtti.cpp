@@ -69,7 +69,7 @@ std::vector<std::uintptr_t> findNames(std::string_view name) {
     needle.push_back('\0');
     const auto* first = reinterpret_cast<const unsigned char*>(needle.data());
     const auto* last = first + needle.size();
-    // Search non-executable read-only segments first, then executable segments (some Android builds merge .rodata into PF_R|PF_X)
+    // Search non-executable read-only segments AND executable segments (Android merges .rodata into PF_R|PF_X)
     for (int pass = 0; pass < 2; ++pass) {
         for (const auto& segment : image().segments) {
             const bool isExec = (segment.flags & PF_X) != 0;
@@ -85,7 +85,6 @@ std::vector<std::uintptr_t> findNames(std::string_view name) {
                 cur = found + 1;
             }
         }
-        if (!results.empty()) break;
     }
     return results;
 }
@@ -158,6 +157,107 @@ void** vtable(std::string_view typeName) {
     auto** result = resolve(typeName);
     cache.emplace(key, result);
     return result;
+}
+
+void** binaryStreamVtable() {
+    static void** cached = []() -> void** {
+        if (auto** vt = vtable("12BinaryStream")) return vt;
+        // Zero-RTTI structural fallback: locate BinaryStream::writeBool (slot 3) & slot 15 in .text,
+        // then backtrack through .data.rel.ro to the primary vtable (offsetToTop == 0).
+        struct Sig { const unsigned char* bytes; std::size_t len; std::size_t slot; };
+        static constexpr unsigned char kWriteBool[] = {
+            0x08, 0x00, 0x40, 0xF9, 0x21, 0x00, 0x00, 0x12,
+            0xE3, 0x03, 0x1F, 0xAA, 0x04, 0x11, 0x40, 0xF9, 0x80, 0x00, 0x1F, 0xD6
+        };
+        static constexpr unsigned char kSlot15[] = {
+            0x28, 0x78, 0x1F, 0x53, 0x09, 0x00, 0x40, 0xF9,
+            0xE3, 0x03, 0x1F, 0xAA, 0x01, 0x7D, 0x81, 0x4A, 0x24, 0x35, 0x40, 0xF9
+        };
+        static constexpr Sig kSigs[] = {
+            {kWriteBool, sizeof(kWriteBool), 3},
+            {kSlot15, sizeof(kSlot15), 15},
+        };
+        for (const auto& sig : kSigs) {
+            for (const auto& seg : image().segments) {
+                if ((seg.flags & PF_X) == 0) continue;
+                const auto* begin = reinterpret_cast<const unsigned char*>(seg.begin);
+                const auto* end = reinterpret_cast<const unsigned char*>(seg.end);
+                const auto* cur = begin;
+                while (cur < end) {
+                    const auto* hit = std::search(cur, end, sig.bytes, sig.bytes + sig.len);
+                    if (hit == end) break;
+                    const auto fnAddr = reinterpret_cast<std::uintptr_t>(hit);
+                    if ((fnAddr & 3U) == 0) {
+                        for (const auto ref : findPointers(fnAddr)) {
+                            const std::size_t slotOff = sig.slot * sizeof(std::uintptr_t);
+                            if (ref < slotOff + 2 * sizeof(std::uintptr_t)) continue;
+                            const auto vtAddr = ref - slotOff;
+                            if (!inReadableRange(vtAddr - 2 * sizeof(std::uintptr_t), (sig.slot + 4) * sizeof(std::uintptr_t))) continue;
+                            std::intptr_t offsetToTop{};
+                            std::memcpy(&offsetToTop, reinterpret_cast<const void*>(vtAddr - 2 * sizeof(std::uintptr_t)), sizeof(offsetToTop));
+                            if (offsetToTop != 0) continue;
+                            auto** vt = reinterpret_cast<void**>(vtAddr);
+                            if (inExecutable(reinterpret_cast<std::uintptr_t>(vt[0]))
+                                && inExecutable(reinterpret_cast<std::uintptr_t>(vt[1]))
+                                && inExecutable(reinterpret_cast<std::uintptr_t>(vt[2]))
+                                && inExecutable(reinterpret_cast<std::uintptr_t>(vt[4]))) {
+                                return vt;
+                            }
+                        }
+                    }
+                    cur = hit + 4;
+                }
+            }
+        }
+        return nullptr;
+    }();
+    return cached;
+}
+
+void** readOnlyBinaryStreamVtable() {
+    static void** cached = []() -> void** {
+        if (auto** vt = vtable("20ReadOnlyBinaryStream")) return vt;
+        // Zero-RTTI fallback: BinaryStream::~BinaryStream() (slot 0) executes ADRP + ADD + STR [X0]
+        // with the exact address of ReadOnlyBinaryStream's vtable!
+        if (auto** bsVt = binaryStreamVtable()) {
+            const auto dtorAddr = reinterpret_cast<std::uintptr_t>(bsVt[0]);
+            if (inReadableRange(dtorAddr, 32)) {
+                auto readU32 = [](std::uintptr_t a) {
+                    std::uint32_t v{};
+                    std::memcpy(&v, reinterpret_cast<const void*>(a), sizeof(v));
+                    return v;
+                };
+                for (std::size_t off = 0; off <= 16; off += 4) {
+                    const auto adrp = readU32(dtorAddr + off);
+                    const auto add = readU32(dtorAddr + off + 4);
+                    const auto str = readU32(dtorAddr + off + 8);
+                    if ((adrp & 0x9F000000u) != 0x90000000u) continue;
+                    const std::uint32_t rd = adrp & 0x1Fu;
+                    if ((add & 0xFFC00000u) != 0x91000000u) continue;
+                    if ((add & 0x1Fu) != rd || ((add >> 5) & 0x1Fu) != rd) continue;
+                    if ((str & 0xFFFFFFE0u) != 0xF9000000u || (str & 0x1Fu) != rd) continue;
+                    const std::int64_t immlo = static_cast<std::int64_t>((adrp >> 29) & 0x3u);
+                    const std::int64_t immhi = static_cast<std::int64_t>((adrp >> 5) & 0x7FFFFu);
+                    std::int64_t imm21 = (immhi << 2) | immlo;
+                    if (imm21 & (1LL << 20)) imm21 -= (1LL << 21);
+                    const std::uintptr_t page = ((dtorAddr + off) & ~std::uintptr_t{0xFFF})
+                        + static_cast<std::uintptr_t>(imm21 << 12);
+                    const std::uintptr_t imm12 = static_cast<std::uintptr_t>((add >> 10) & 0xFFFu);
+                    const std::uintptr_t roVtAddr = page + imm12;
+                    if (inReadableRange(roVtAddr, 3 * sizeof(std::uintptr_t))) {
+                        auto** roVt = reinterpret_cast<void**>(roVtAddr);
+                        if (inExecutable(reinterpret_cast<std::uintptr_t>(roVt[0]))
+                            && inExecutable(reinterpret_cast<std::uintptr_t>(roVt[1]))
+                            && inExecutable(reinterpret_cast<std::uintptr_t>(roVt[2]))) {
+                            return roVt;
+                        }
+                    }
+                }
+            }
+        }
+        return nullptr;
+    }();
+    return cached;
 }
 
 void* virtualFunction(std::string_view typeName, std::size_t slot) {

@@ -902,7 +902,7 @@ bool ReplayRecorder::beginRecordingLocked(bedrocktools::sdk::Player& player) {
             + " rw=" + std::to_string(rwOk)
             + " gt=" + std::to_string(gtOk)
             + " ser=" + std::to_string(serOk)
-            + " bsVt=" + std::to_string(bedrocktools::core::rtti::vtable("12BinaryStream") != nullptr));
+            + " bsVt=" + std::to_string(bedrocktools::core::rtti::binaryStreamVtable() != nullptr));
         setStatusLocked("Не удалось сохранить локального игрока; запись не запущена");
         return false;
     }
