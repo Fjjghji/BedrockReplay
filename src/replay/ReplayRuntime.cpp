@@ -401,14 +401,21 @@ void availableCommandsDispatchDetour(
     void* networkCallback,
     std::shared_ptr<bedrocktools::sdk::Packet>& packet
 ) {
+    static std::atomic_bool loggedCmd{false};
+    const bool trace = !loggedCmd.exchange(true);
+    if (trace) bedrockreplay::compat::VersionProfile::get().appendDiagnosticLine("[Trace] AvailableCommands enter");
     rememberClientNetworkContext(networkIdentifier, networkCallback);
     if (active.load(std::memory_order_acquire) && packet && shouldObserveClientTraffic()) {
         ReplayRecorder::get().observeClientPacket(*packet);
     }
-    if (active.load(std::memory_order_acquire) && packet) injectReplayCommand(*packet);
+    if (active.load(std::memory_order_acquire) && packet
+        && bedrockreplay::compat::VersionProfile::get().detectedVersion() == "1.26.62") {
+        injectReplayCommand(*packet);
+    }
     if (availableCommandsDispatchOriginal) {
         availableCommandsDispatchOriginal(dispatcher, networkIdentifier, networkCallback, packet);
     }
+    if (trace) bedrockreplay::compat::VersionProfile::get().appendDiagnosticLine("[Trace] AvailableCommands exit");
 }
 
 bool installAvailableCommandsDispatchHook() {
@@ -808,6 +815,10 @@ bool ReplayRuntime::install() {
         ReplayPlayer::get().refreshPlayerViews(event.player);
         CinematicCamera::get().onPlayerTick(event.player);
         syncReplayVoiceScene(true);
+        static std::atomic_bool loggedTickDone{false};
+        if (!loggedTickDone.exchange(true)) {
+            bedrockreplay::compat::VersionProfile::get().appendDiagnosticLine("[Trace] First LocalPlayerTick done");
+        }
     });
     bedrocktools::events::bus().subscribe<bedrocktools::events::ClientInstanceUpdateEvent>([](auto& event) {
         ReplayWorldLauncher::get().setClientInstance(event.clientInstance);

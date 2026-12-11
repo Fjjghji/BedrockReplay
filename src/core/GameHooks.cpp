@@ -91,6 +91,13 @@ bool levelInitializeDetour(void* level, const std::string* levelName, void* leve
         ? levelInitializeOriginal(level, levelName, levelSettings, experiments, levelId, biomeOptLo, biomeOptHi, initializationContext)
         : false;
     if (!initialized) return false;
+    if (loggedEnter) {
+        static bool loggedExit = false;
+        if (!loggedExit) {
+            loggedExit = true;
+            bedrockreplay::compat::VersionProfile::get().appendDiagnosticLine("[Trace] LevelInit exit OK");
+        }
+    }
     const auto safeName = (reinterpret_cast<std::uintptr_t>(levelName) >= 0x10000) ? levelName : nullptr;
     const auto safeId = (reinterpret_cast<std::uintptr_t>(levelId) >= 0x10000) ? levelId : nullptr;
     LevelStateEvent event{LevelPhase::Initializing, level, safeName, levelSettings, safeId};
