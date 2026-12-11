@@ -73,6 +73,7 @@ bedrocktools::hooks::Handle screenHandleHook{};
 bedrocktools::hooks::Handle availableCommandsDispatchHook{};
 bedrocktools::hooks::Handle blockChangedHook{};
 std::atomic_bool active{false};
+std::atomic<void*> lastInitializedLevel{nullptr};
 thread_local const bedrocktools::sdk::Packet* directLocalEquipmentPacket{};
 thread_local bool decodedBlockUpdateCaptured{};
 std::mutex clientNetworkContextMutex;
@@ -812,6 +813,15 @@ bool ReplayRuntime::install() {
         if (!loggedFirstTick.exchange(true)) {
             bedrockreplay::compat::VersionProfile::get().appendDiagnosticLine("[Trace] First LocalPlayerTick OK");
         }
+        if (event.player && !bedrocktools::sdk::Actor::sLayoutCalibrated.load(std::memory_order_acquire)) {
+            if (void* liveLvl = lastInitializedLevel.load(std::memory_order_acquire)) {
+                if (bedrocktools::sdk::Actor::calibrateFromLiveLevel(event.player, liveLvl)) {
+                    const auto d = bedrocktools::sdk::Actor::sLayoutDelta.load(std::memory_order_acquire);
+                    bedrockreplay::compat::VersionProfile::get().appendDiagnosticLine(
+                        "[Actor] Calibrated layout delta=" + std::to_string(d));
+                }
+            }
+        }
         auto& recorder = ReplayRecorder::get();
         const auto before = recorder.state();
         recorder.tick(event.player);
@@ -843,8 +853,9 @@ bool ReplayRuntime::install() {
     bedrocktools::events::bus().subscribe<bedrocktools::events::LevelStateEvent>([](auto& event) {
         if (!active.load(std::memory_order_acquire)) return;
         ReplayPlayer::get().onLevelState(event);
-        if (event.phase == bedrocktools::events::LevelPhase::Initializing && event.levelName) {
-            ReplayRecorder::get().setCurrentWorldName(*event.levelName);
+        if (event.phase == bedrocktools::events::LevelPhase::Initializing) {
+            if (event.level) lastInitializedLevel.store(event.level, std::memory_order_release);
+            if (event.levelName) ReplayRecorder::get().setCurrentWorldName(*event.levelName);
         }
         if (event.phase == bedrocktools::events::LevelPhase::Destroyed) {
             ReplayUi::get().clearAdvancedLookPlayer();

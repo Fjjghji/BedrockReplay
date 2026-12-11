@@ -2595,13 +2595,26 @@ void ReplayUi::frame() {
             | ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings
             | ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoNav;
         if (ImGui::Begin("##ReplayRecordPill", nullptr, pillFlags)) {
+            static bool pillCollapsed = false;
             const float btnH = 30.0f * scale;
-            if (recState == ReplayRecorder::State::Idle) {
+            if (pillCollapsed) {
+                ImGui::PushStyleColor(ImGuiCol_Button, recState == ReplayRecorder::State::Recording
+                    ? ImVec4(0.68f, 0.18f, 0.18f, 0.85f)
+                    : ImVec4(0.18f, 0.20f, 0.22f, 0.65f));
+                ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.28f, 0.30f, 0.34f, 0.90f));
+                ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImVec4(0.14f, 0.16f, 0.18f, 0.90f));
+                if (ImGui::Button(recState == ReplayRecorder::State::Recording ? "REC" : "+", ImVec2(0.0f, 24.0f * scale))) {
+                    pillCollapsed = false;
+                }
+                ImGui::PopStyleColor(3);
+            } else if (recState == ReplayRecorder::State::Idle) {
                 ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.22f, 0.52f, 0.19f, 1.0f));
                 ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.27f, 0.62f, 0.23f, 1.0f));
                 ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImVec4(0.18f, 0.44f, 0.15f, 1.0f));
                 if (ImGui::Button("Запись", ImVec2(0.0f, btnH))) rec.start();
                 ImGui::PopStyleColor(3);
+                ImGui::SameLine();
+                if (ImGui::Button("-", ImVec2(26.0f * scale, btnH))) pillCollapsed = true;
             } else {
                 const auto sec = rec.recordedTicks() / 20;
                 char timerBuf[32];
@@ -2623,6 +2636,8 @@ void ReplayUi::frame() {
                 ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImVec4(0.56f, 0.14f, 0.14f, 1.0f));
                 if (ImGui::Button("Стоп", ImVec2(0.0f, btnH))) rec.stop();
                 ImGui::PopStyleColor(3);
+                ImGui::SameLine();
+                if (ImGui::Button("-", ImVec2(26.0f * scale, btnH))) pillCollapsed = true;
             }
             const auto p = ImGui::GetWindowPos();
             const auto s = ImGui::GetWindowSize();

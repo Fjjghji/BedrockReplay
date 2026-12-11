@@ -3,6 +3,7 @@
 #include "NativePacket.hpp"
 #include "ReplayContent.hpp"
 #include "ReplayVoice.hpp"
+#include "runtime/VersionProfile.hpp"
 #include "PacketLifecycle.hpp"
 #include "ReplayEntityComponents.hpp"
 #include <bedrocktools/sdk/world/ChunkSource.hpp>
@@ -788,6 +789,7 @@ bool ReplayRecorder::beginRecordingLocked(bedrocktools::sdk::Player& player) {
     context.pitch = rotation.x;
     context.yaw = rotation.y;
 
+    bedrockreplay::compat::VersionProfile::get().appendDiagnosticLine("[Trace] Rec 1: level+time");
     auto* level = player.level();
     const auto getTimeAddress = bedrocktools::memory::resolve(bedrocktools::memory::SignatureId::Time);
     if (!level || !getTimeAddress) {
@@ -813,14 +815,17 @@ bool ReplayRecorder::beginRecordingLocked(bedrocktools::sdk::Player& player) {
     mCapturedChunkColumns.clear();
     mChunkCaptureCenter.reset();
     mChunkCaptureCursor = 0;
+    bedrockreplay::compat::VersionProfile::get().appendDiagnosticLine("[Trace] Rec 2: chunks");
     if (!captureFreshLevelChunksLocked(player, ReplayWorldDimensionId, chunkPackets)) {
         setStatusLocked("Не удалось сохранить загруженные чанки; запись не запущена");
         return false;
     }
+    bedrockreplay::compat::VersionProfile::get().appendDiagnosticLine("[Trace] Rec 3: actors");
     if (!captureFreshActorsLocked(player, actorPackets, freshPlayerSkinPackets)) {
         setStatusLocked("Не удалось сохранить сущностей мира; запись не запущена");
         return false;
     }
+    bedrockreplay::compat::VersionProfile::get().appendDiagnosticLine("[Trace] Rec 4: localPlayer");
 
     const auto sourceUniqueId = native::actorUniqueId(player);
     const auto sourceRuntimeId = native::actorRuntimeId(player);
