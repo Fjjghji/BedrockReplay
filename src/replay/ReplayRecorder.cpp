@@ -3,6 +3,7 @@
 #include "NativePacket.hpp"
 #include "ReplayContent.hpp"
 #include "ReplayVoice.hpp"
+#include "core/memory/Rtti.hpp"
 #include "runtime/VersionProfile.hpp"
 #include "PacketLifecycle.hpp"
 #include "ReplayEntityComponents.hpp"
@@ -887,16 +888,21 @@ bool ReplayRecorder::beginRecordingLocked(bedrocktools::sdk::Player& player) {
     const auto sourcePlayerUuid = recordedPlayer
         ? native::addPlayerUuid(*recordedPlayer)
         : std::optional<native::UuidBytes>{};
-    if (!sourceUniqueId || !sourceRuntimeId || !recordedPlayer
-        || !sourcePlayerUuid
-        || native::packetId(*recordedPlayer) != static_cast<int>(MinecraftPacketIds::AddPlayer)
-        || !native::rewriteAddPlayerIdentity(
-            *recordedPlayer,
-            ReplayRecordedPlayerUniqueId,
-            ReplayRecordedPlayerRuntimeId
-        )
-        || !native::setRecordedPlayerGameType(player, *recordedPlayer)
-        || !content::serializeReplayPacket(*recordedPlayer, recordedPlayerPayload)) {
+    const int pktId = recordedPlayer ? native::packetId(*recordedPlayer) : -1;
+    const bool idOk = pktId == static_cast<int>(MinecraftPacketIds::AddPlayer);
+    const bool rwOk = idOk && sourcePlayerUuid && native::rewriteAddPlayerIdentity(
+        *recordedPlayer, ReplayRecordedPlayerUniqueId, ReplayRecordedPlayerRuntimeId);
+    const bool gtOk = rwOk && native::setRecordedPlayerGameType(player, *recordedPlayer);
+    const bool serOk = gtOk && content::serializeReplayPacket(*recordedPlayer, recordedPlayerPayload);
+    if (!sourceUniqueId || !sourceRuntimeId || !recordedPlayer || !sourcePlayerUuid || !serOk) {
+        bedrockreplay::compat::VersionProfile::get().appendDiagnosticLine(
+            "[Trace] Rec 4 fail: pkt=" + std::to_string(recordedPlayer != nullptr)
+            + " id=" + std::to_string(pktId)
+            + " uuid=" + std::to_string(sourcePlayerUuid.has_value())
+            + " rw=" + std::to_string(rwOk)
+            + " gt=" + std::to_string(gtOk)
+            + " ser=" + std::to_string(serOk)
+            + " bsVt=" + std::to_string(bedrocktools::core::rtti::vtable("12BinaryStream") != nullptr));
         setStatusLocked("Не удалось сохранить локального игрока; запись не запущена");
         return false;
     }

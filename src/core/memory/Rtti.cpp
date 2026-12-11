@@ -68,17 +68,23 @@ std::vector<std::uintptr_t> findNames(std::string_view name) {
     needle.push_back('\0');
     const auto* first = reinterpret_cast<const unsigned char*>(needle.data());
     const auto* last = first + needle.size();
-    for (const auto& segment : image().segments) {
-        if ((segment.flags & PF_X) != 0) continue;
-        const auto* begin = reinterpret_cast<const unsigned char*>(segment.begin);
-        const auto* end = reinterpret_cast<const unsigned char*>(segment.end);
-        const auto* cur = begin;
-        while (cur < end) {
-            const auto* found = std::search(cur, end, first, last);
-            if (found == end) break;
-            results.push_back(reinterpret_cast<std::uintptr_t>(found + 1));
-            cur = found + 1;
+    // Search non-executable read-only segments first, then executable segments (some Android builds merge .rodata into PF_R|PF_X)
+    for (int pass = 0; pass < 2; ++pass) {
+        for (const auto& segment : image().segments) {
+            const bool isExec = (segment.flags & PF_X) != 0;
+            if ((pass == 0 && isExec) || (pass == 1 && !isExec)) continue;
+            if ((segment.flags & PF_W) != 0) continue;
+            const auto* begin = reinterpret_cast<const unsigned char*>(segment.begin);
+            const auto* end = reinterpret_cast<const unsigned char*>(segment.end);
+            const auto* cur = begin;
+            while (cur < end) {
+                const auto* found = std::search(cur, end, first, last);
+                if (found == end) break;
+                results.push_back(reinterpret_cast<std::uintptr_t>(found + 1));
+                cur = found + 1;
+            }
         }
+        if (!results.empty()) break;
     }
     return results;
 }
@@ -196,7 +202,7 @@ std::string detectMinecraftVersion() {
     // such as "1.21.100", "1.26.62", etc. preceded by "v" or NUL and followed by NUL/space.
     const auto isDigit = [](unsigned char c) { return c >= '0' && c <= '9'; };
     for (const auto& segment : image().segments) {
-        if ((segment.flags & PF_X) != 0 || (segment.flags & PF_W) != 0) continue;
+        if ((segment.flags & PF_W) != 0) continue;
         const auto* begin = reinterpret_cast<const unsigned char*>(segment.begin);
         const auto* end = reinterpret_cast<const unsigned char*>(segment.end);
         const std::size_t size = static_cast<std::size_t>(end - begin);
