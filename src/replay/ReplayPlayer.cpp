@@ -174,11 +174,7 @@ bool refreshReplayRenderChunks() {
             node,
             bedrocktools::sdk::offsets::HashNode::mValuePointer
         );
-        void* controlBlock = bedrocktools::sdk::field<void*>(
-            node,
-            bedrocktools::sdk::offsets::HashNode::mValuePointer + sizeof(void*)
-        );
-        if (dimId >= -2 && dimId <= 4 && isMappedReadable(coordinator) && isMappedReadable(controlBlock)) {
+        if (dimId >= -2 && dimId <= 4 && isMappedReadable(coordinator)) {
             setAllDirty(coordinator, true, false);
             refreshed = true;
         }
@@ -693,7 +689,10 @@ bool ReplayPlayer::muted() const {
 bool ReplayPlayer::dispatchPacketLocked(const SerializedPacket& serialized) {
     const auto packetId = static_cast<MinecraftPacketIds>(serialized.id);
 
-    if (isRecordedContainerUiPacket(packetId) || isHandshakePacket(serialized.id)) return true;
+    if (isRecordedContainerUiPacket(packetId) || isHandshakePacket(serialized.id)
+        || packetId == MinecraftPacketIds::MoveDeltaActor
+        || packetId == MinecraftPacketIds::MoveAbsoluteActor
+        || packetId == MinecraftPacketIds::MovePlayer) return true;
     if (!content::failure().empty()) return false;
     if (mMuted && (packetId == MinecraftPacketIds::LevelSoundEventV1Deprecated
             || packetId == MinecraftPacketIds::LevelSoundEventV2Deprecated
@@ -792,6 +791,10 @@ bool ReplayPlayer::applyMovementLocked(bedrocktools::sdk::Player* player, std::s
         }
         if (!target) target = recordedPlayerFallback;
         if (!target) continue;
+        if (movement.x == 0.0f && movement.y == 0.0f && movement.z == 0.0f) {
+            const auto curPos = target->position();
+            if (curPos.x * curPos.x + curPos.y * curPos.y + curPos.z * curPos.z > 16.0f) continue;
+        }
 
         const bedrocktools::sdk::Vec3 position{movement.x, movement.y, movement.z};
         const bedrocktools::sdk::Vec2 rotation{movement.pitch, movement.yaw};
@@ -1061,6 +1064,26 @@ bool ReplayPlayer::loadSnapshotLocked(bedrocktools::sdk::Player* player) {
                 return false;
             }
             if (budget.consumed(packet.payload.size())) return true;
+        }
+        // Fallback for archives missing PlayerList (e.g. older captures): clone live local player's skin
+        // under replayPlayerUuid so AddPlayer renders visibly instead of invisible.
+        const bool hasArchivePlayerList = std::any_of(
+            mReplay.snapshotPackets.begin(), mReplay.snapshotPackets.end(),
+            [&](const auto& p) { return isPlayerListPacket(p.id); });
+        if (!hasArchivePlayerList && !mReplay.localPlayerPayload.empty() && player->level()) {
+            const auto localUid = native::actorUniqueId(*player);
+            auto localAdd = native::tryCreateAddActorPacket(*player);
+            const auto localUuid = localAdd ? native::addPlayerUuid(*localAdd) : std::optional<native::UuidBytes>{};
+            if (localUid && localUuid) {
+                if (auto synthList = native::createPlayerListAddPacket(
+                        *player->level(),
+                        *localUuid,
+                        localUid,
+                        native::replayPlayerUuid(),
+                        ReplayRecordedPlayerUniqueId)) {
+                    native::dispatch(synthList, mNetworkIdentifier, mNetworkCallback);
+                }
+            }
         }
         mSnapshotPacketIndex = 0;
         mSnapshotPlayerListApplied = true;

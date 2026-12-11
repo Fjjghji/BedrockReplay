@@ -1243,6 +1243,23 @@ std::shared_ptr<bedrocktools::sdk::Packet> createPlayerListAddPacket(
             void* ptr = *reinterpret_cast<void* const*>(lvlBase + off);
             return isMappedReadable(ptr) ? ptr : nullptr;
         }
+        // Pattern 4: LDR Xd, [X0, #off1]; ADD X0, Xd, #off2[, LSL #12]; RET (e.g. Level -> PlayerListManager -> mPlayerList)
+        if ((insns[0] & 0xFFC003E0u) == 0xF9400000u
+            && (insns[1] & 0xFF80001Fu) == 0x91000000u
+            && insns[2] == 0xD65F03C0u) {
+            const std::uint32_t rt = insns[0] & 0x1Fu;
+            const std::uint32_t rn = (insns[1] >> 5) & 0x1Fu;
+            if (rt == rn) {
+                const std::size_t off1 = ((insns[0] >> 10) & 0xFFFu) * 8u;
+                const std::size_t imm2 = (insns[1] >> 10) & 0xFFFu;
+                const std::size_t off2 = ((insns[1] >> 22) & 1u) ? (imm2 << 12u) : imm2;
+                if (!isMappedReadable(reinterpret_cast<const void*>(lvlBase + off1))) return nullptr;
+                void* base = *reinterpret_cast<void* const*>(lvlBase + off1);
+                if (!isMappedReadable(base)) return nullptr;
+                void* result = reinterpret_cast<void*>(reinterpret_cast<std::uintptr_t>(base) + off2);
+                return isMappedReadable(result) ? result : nullptr;
+            }
+        }
         return nullptr;
     };
 
@@ -1288,7 +1305,36 @@ std::shared_ptr<bedrocktools::sdk::Packet> createPlayerListAddPacket(
             if (trySlot(slot)) break;
         }
     }
-    if (!playerList) return {};
+    if (!playerList) {
+        // Fallback: scan Level inline fields and 1-level sub-objects (e.g. PlayerListManager)
+        // for the exact 128-bit sourceUuid + 64-bit sourceUniqueId map node.
+        for (std::size_t off = 0x8; off <= 0x1800 && !playerList; off += sizeof(void*)) {
+            const auto fieldAddr = lvlBase + off;
+            if (!isMappedReadable(reinterpret_cast<const void*>(fieldAddr))) break;
+            if (matchesPlayerListMap(reinterpret_cast<void*>(fieldAddr))) {
+                playerList = reinterpret_cast<void*>(fieldAddr);
+                matchedSlot = 10000 + off;
+                break;
+            }
+            void* sub = *reinterpret_cast<void* const*>(fieldAddr);
+            if (!isMappedReadable(sub)) continue;
+            for (std::size_t subOff = 0; subOff <= 0xC0; subOff += sizeof(void*)) {
+                void* cand = reinterpret_cast<void*>(reinterpret_cast<std::uintptr_t>(sub) + subOff);
+                if (matchesPlayerListMap(cand)) {
+                    playerList = cand;
+                    matchedSlot = 20000 + off;
+                    break;
+                }
+            }
+        }
+    }
+    if (!playerList) {
+        static std::atomic_bool loggedPLMiss{false};
+        if (!loggedPLMiss.exchange(true)) {
+            bedrockreplay::compat::VersionProfile::get().appendDiagnosticLine("[PlayerList] not found in Level");
+        }
+        return {};
+    }
 
     bool localEntryFound = false;
     auto* node = bedrocktools::sdk::field<void*>(

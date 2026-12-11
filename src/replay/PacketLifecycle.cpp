@@ -14,6 +14,7 @@ struct Entry {
 
 constexpr auto entries = std::to_array<Entry>({
     {MinecraftPacketIds::MoveAbsoluteActor, {PacketLifecycle::Ignore}},
+    {MinecraftPacketIds::MoveDeltaActor, {PacketLifecycle::Ignore}},
     {MinecraftPacketIds::MovePlayer, {PacketLifecycle::Ignore}},
     {MinecraftPacketIds::NetworkChunkPublisherUpdate, {PacketLifecycle::Ignore}},
     {MinecraftPacketIds::ChunkRadiusUpdated, {PacketLifecycle::Ignore}},

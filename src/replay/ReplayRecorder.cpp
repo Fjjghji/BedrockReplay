@@ -33,7 +33,9 @@ using bedrocktools::sdk::MinecraftPacketIds;
 std::int32_t packetValue(MinecraftPacketIds id) { return static_cast<std::int32_t>(id); }
 
 bool isMovementPacket(MinecraftPacketIds id) {
-    return id == MinecraftPacketIds::MovePlayer || id == MinecraftPacketIds::MoveAbsoluteActor;
+    return id == MinecraftPacketIds::MovePlayer
+        || id == MinecraftPacketIds::MoveAbsoluteActor
+        || id == MinecraftPacketIds::MoveDeltaActor;
 }
 
 bool isActorStatePacket(MinecraftPacketIds id) {
